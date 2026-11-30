@@ -24,6 +24,7 @@ pub struct Staging {
     pub capture_pending_mouse: Option<bool>,
     pub touch_active: HashMap<u64, (Vec2, Vec2)>,
     pub touch_new: HashSet<u64>,
+    pub touch_released: Vec<u64>,
     pub pads: Vec<GamepadState>,
     pub pad_live: bool,
     pub view_width: f32,
@@ -113,6 +114,7 @@ impl Staging {
             self.rmb_down_edge = false;
             self.touch_active.clear();
             self.touch_new.clear();
+            self.touch_released.clear();
             self.pads.clear();
             self.pad_live = false;
         }
@@ -142,6 +144,8 @@ impl Staging {
         // `feed_polled` runs once per frame before the sampler.
         if sched.touch_points.is_empty() {
             if !self.touch_active.is_empty() {
+                self.touch_released
+                    .extend(self.touch_active.keys().copied());
                 self.touch_active.clear();
                 self.touch_new.clear();
             }
@@ -244,13 +248,22 @@ impl Staging {
     }
 
     pub fn touch_up(&mut self, id: u64) {
-        self.touch_active.remove(&id);
+        if self.touch_active.remove(&id).is_some() {
+            self.touch_released.push(id);
+        }
         self.touch_new.remove(&id);
     }
 
     pub fn touch_contacts(&mut self) -> Vec<TouchContact> {
-        let out: Vec<TouchContact> = self
-            .touch_active
+        let out = self.touch_contacts_snapshot();
+        self.touch_new.clear();
+        out
+    }
+
+    /// Non-destructive snapshot: `just_pressed` survives until `touch_contacts()`
+    /// or `take_touch_new()` explicitly consumes it.
+    pub fn touch_contacts_snapshot(&self) -> Vec<TouchContact> {
+        self.touch_active
             .iter()
             .map(|(id, (start, pos))| TouchContact {
                 id: *id,
@@ -258,9 +271,11 @@ impl Staging {
                 pos: *pos,
                 just_pressed: self.touch_new.contains(id),
             })
-            .collect();
-        self.touch_new.clear();
-        out
+            .collect()
+    }
+
+    pub fn take_touch_released(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.touch_released)
     }
 
     pub fn cursor_move(&mut self, phys_px: Vec2) {

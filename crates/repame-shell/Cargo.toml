@@ -9,6 +9,7 @@ description = "Repose platform runner wrappers, sim stepping, viewport mount, an
 
 [dependencies]
 glam.workspace = true
+cpal.workspace = true
 repame-input.workspace = true
 repame-sim.workspace = true
 repame-view2d.workspace = true

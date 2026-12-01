@@ -15,7 +15,8 @@
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use repose_platform::AppLifecycle;
+pub use repose_platform::AppLifecycle;
+use repose_platform::add_lifecycle_listener as platform_add_listener;
 
 /// Foreground until the platform says otherwise, and on every platform that
 /// never reports a lifecycle at all.
@@ -50,4 +51,11 @@ pub fn foreground() -> bool {
 /// [`PortalView::backgrounded`](super::PortalView::backgrounded).
 pub fn backgrounded() -> bool {
     !foreground()
+}
+
+/// Subscribes to transitions between foreground and background. The callback
+/// runs on whichever thread the platform reports the change on, so anything it
+/// touches has to be shareable; it outlives this call, like [`watch`]'s does.
+pub fn add_listener(callback: Box<dyn Fn(AppLifecycle) + Send>) -> u64 {
+    platform_add_listener(callback)
 }

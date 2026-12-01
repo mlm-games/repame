@@ -30,6 +30,7 @@ mod gesture;
 mod haptics;
 mod levels;
 mod motion;
+pub mod audio;
 mod pads;
 pub mod portal;
 mod quit;

@@ -4675,6 +4675,7 @@ name = "repame-shell"
 version = "0.3.45"
 dependencies = [
  "anyhow",
+ "cpal",
  "glam 0.33.12",
  "js-sys",
  "log",

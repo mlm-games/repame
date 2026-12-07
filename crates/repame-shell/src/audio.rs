@@ -29,13 +29,22 @@ impl AudioOutput {
             .ok_or_else(|| anyhow::anyhow!("no audio output device"))?;
 
         let options: Vec<_> = device.supported_output_configs()?.collect();
+        // Some hosts (Android's AAudio) report one range per discrete rate rather
+        // than a continuous span, so the range has to contain the requested rate
+        // itself; taking the first match gives whichever rate comes first in the
+        // list, and clamping to it fails or plays back at the wrong pitch.
         let range = options
             .iter()
-            .find(|c| c.sample_format() == SampleFormat::F32 && c.channels() >= channels)
+            .find(|c| {
+                c.sample_format() == SampleFormat::F32
+                    && c.channels() >= channels
+                    && c.min_sample_rate() <= sample_rate
+                    && sample_rate <= c.max_sample_rate()
+            })
             .or_else(|| {
                 options
                     .iter()
-                    .find(|c| c.sample_format() == SampleFormat::F32)
+                    .find(|c| c.sample_format() == SampleFormat::F32 && c.channels() >= channels)
             })
             .cloned();
         let picked = match range {
@@ -71,7 +80,12 @@ impl AudioOutput {
             );
         }
 
-        let config = picked.config();
+        // A default block is ~10 ms at 48 kHz. Three of them gives the callback
+        // room to be late without the device underrunning, for ~30 ms of latency.
+        let config = cpal::StreamConfig {
+            buffer_size: cpal::BufferSize::Fixed(actual_channels.max(1) as u32 * 1440),
+            ..picked.config()
+        };
         let err_fn = |e| log::error!("audio stream error: {e}");
         let stream = match picked.sample_format() {
             SampleFormat::F32 => device.build_output_stream(

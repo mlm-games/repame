@@ -17,16 +17,16 @@ bevy_ecs = "0.20"
 gltf = { version = "1.4", default-features = false, features = ["utils", "import", "names", "KHR_materials_unlit", "KHR_materials_emissive_strength", "KHR_texture_transform"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 # Repose UI shell (incl. the `gamepad` backend).
-repose-core = { version = "0.35", features = ["serde"] }
-repose-ui = { version = "0.35" }
-repose-material = { version = "0.35" }
-repose-canvas = { version = "0.35" }
-repose-docking = { version = "0.35" }
-repose-platform = { version = "0.35" }
-repose-render-wgpu = { version = "0.35" }
-repose-text = { version = "0.35" }
-repose-app = { version = "0.35" }
-repose-tree = { version = "0.35" }
+repose-core = { version = "0.38", features = ["serde"] }
+repose-ui = { version = "0.38" }
+repose-material = { version = "0.38" }
+repose-canvas = { version = "0.38" }
+repose-docking = { version = "0.38" }
+repose-platform = { version = "0.38" }
+repose-render-wgpu = { version = "0.38" }
+repose-text = { version = "0.38" }
+repose-app = { version = "0.38" }
+repose-tree = { version = "0.38" }
 wgpu = "30"
 glam = "0.33"
 bytemuck = { version = "1", features = ["derive"] }
@@ -88,6 +88,10 @@ repame-save = { path = "crates/repame-save", version = "0.3.47" }
 # rlobkit-app-events = { path = "../rlobkit/rlobkit-app-events" }
 # repose-macros = { path = "../repose/crates/repose-macros" }
 # renamite-player = { path = "../renamite/crates/renamite-player" }
+# renamite-player-ui = { path = "../renamite/crates/renamite-player-ui" }
+# renamite-render-bridge = { path = "../renamite/crates/renamite-render-bridge" }
+# renamite-model = { path = "../renamite/crates/renamite-model" }
+# renamite-animation = { path = "../renamite/crates/renamite-animation" }
 # renamite-player-ui = { path = "../renamite/crates/renamite-player-ui" }
 # renamite-render-bridge = { path = "../renamite/crates/renamite-render-bridge" }
 # renamite-model = { path = "../renamite/crates/renamite-model" }

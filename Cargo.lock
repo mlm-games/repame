@@ -4679,6 +4679,7 @@ dependencies = [
  "glam 0.33.12",
  "js-sys",
  "log",
+ "ndk-sys 0.6.0+11769913",
  "playgama-bridge",
  "repame-input",
  "repame-save",

@@ -47,14 +47,39 @@ pub struct MotionPoller {
     accelerometer: HashMap<u32, [f32; 3]>,
 }
 
+fn builtin_backend() -> (Option<Box<dyn SensorBackend>>, Option<String>) {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(backend) = create_backend() {
+            return (Some(Box::new(backend)), None);
+        }
+        match crate::android_sensors::backend() {
+            Some((backend, device)) => (Some(Box::new(backend)), Some(device)),
+            None => (None, None),
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        (
+            create_backend().map(|b| Box::new(b) as Box<dyn SensorBackend>),
+            None,
+        )
+    }
+}
+
 impl MotionPoller {
     pub fn new() -> Self {
-        Self {
-            backend: create_backend().map(|b| Box::new(b) as Box<dyn SensorBackend>),
+        let (backend, builtin) = builtin_backend();
+        let mut poller = Self {
+            backend,
             pads: HashMap::new(),
             gyroscope: HashMap::new(),
             accelerometer: HashMap::new(),
+        };
+        if let Some(device) = builtin {
+            poller.pads.insert(0, device);
         }
+        poller
     }
 
     /// Track pad names so sensor devices can be routed to them.

@@ -41,3 +41,4 @@ js-sys.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 winit.workspace = true
+ndk-sys = "0.6"

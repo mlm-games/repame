@@ -789,6 +789,10 @@ mod tests {
 
         server_world.get_mut::<Health>(entity).unwrap().0 = 42;
         let delta = server.snapshot(&server_world).unwrap();
+        let delta_seq = match &delta {
+            ReplicationMessage::Snapshot { seq, .. } => *seq,
+            other => panic!("expected a snapshot, got {other:?}"),
+        };
         match &delta {
             ReplicationMessage::Snapshot { entries, .. } => {
                 assert_eq!(entries.len(), 1, "only the changed replica is sent");
@@ -813,6 +817,7 @@ mod tests {
             Position { x: 1.5, y: -2.25 },
             "an omitted component keeps its value"
         );
+        assert_eq!(server.on_ack(delta_seq), 1);
 
         let unchanged = server.snapshot(&server_world).unwrap();
         match &unchanged {

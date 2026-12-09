@@ -79,7 +79,7 @@ impl<V: NavVec> NavigationAgent<V> {
     /// [`NavigationAgent::arrival_radius`].
     pub fn is_finished(&self, position: V) -> bool {
         match self.target() {
-            Some(target) => position.distance(target) <= self.arrival_radius,
+            Some(target) => position.distance(target) <= self.arrival_radius.max(1e-4),
             None => true,
         }
     }
@@ -104,7 +104,7 @@ impl<V: NavVec> NavigationAgent<V> {
         let waypoint = self.path[self.waypoint];
         let distance = position.distance(waypoint);
         let is_final = self.waypoint + 1 >= self.path.len();
-        if is_final && distance <= self.arrival_radius {
+        if is_final && distance <= self.arrival_radius.max(1e-4) {
             self.desired_velocity = V::ZERO;
             return V::ZERO;
         }
@@ -147,6 +147,16 @@ impl<V: NavVec> NavigationAgent<V> {
             &plane,
             &self.avoidance,
         );
-        V::from_nav2([resolved.x, resolved.y], self.desired_velocity.height())
+        let desired_plane = glam::Vec2::new(desired[0], desired[1]);
+        let denom = desired_plane.length_squared();
+        let height_scale = if denom > 1e-12 {
+            (resolved.dot(desired_plane) / denom).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        V::from_nav2(
+            [resolved.x, resolved.y],
+            self.desired_velocity.height() * height_scale,
+        )
     }
 }

@@ -28,11 +28,11 @@ use repose_platform::gamepad::{GamepadBackend, create_backend};
 
 #[cfg(target_os = "android")]
 mod android_sensors;
+pub mod audio;
 mod gesture;
 mod haptics;
 mod levels;
 mod motion;
-pub mod audio;
 mod pads;
 pub mod portal;
 mod quit;
@@ -42,8 +42,8 @@ pub use gesture::{on_first_user_gesture, user_gesture_seen};
 pub use haptics::{RUMBLE_REFRESH, RUMBLE_UPLOAD_MS, RumbleBridge};
 pub use levels::apply_scheduler_levels;
 pub use motion::{MotionPoller, PadMotion};
-pub use repame_input::{MotionSample, MotionSource};
 pub use pads::{PadBank, PadBridge, TRIGGER_HELD};
+pub use repame_input::{MotionSample, MotionSource};
 pub mod pipeline_cache;
 pub use portal::{AdKind, AdOutcome, GameState, PortalHost, PortalReport, Suspend};
 pub use quit::Quit;

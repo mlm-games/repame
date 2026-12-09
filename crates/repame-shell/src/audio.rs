@@ -4,8 +4,8 @@
 //! callback, so a core that already runs its own mixer keeps its own
 //! threading instead of handing samples to a foreign one.
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::SampleFormat;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 /// A live F32 output stream. Dropping it stops the callback.
 pub struct AudioOutput {

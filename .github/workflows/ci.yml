@@ -46,5 +46,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Add wasm target
+        run: rustup target add wasm32-unknown-unknown
+
       - name: Check wasm target
         run: cargo check --target wasm32-unknown-unknown --all-features

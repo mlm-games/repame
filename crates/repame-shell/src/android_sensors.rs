@@ -102,9 +102,8 @@ fn run(package: String, latest: Arc<Mutex<Latest>>, running: Arc<AtomicBool>) {
     let Ok(c_package) = CString::new(package) else {
         return;
     };
-    let looper = unsafe {
-        ndk_sys::ALooper_prepare(ndk_sys::ALOOPER_PREPARE_ALLOW_NON_CALLBACKS as c_int)
-    };
+    let looper =
+        unsafe { ndk_sys::ALooper_prepare(ndk_sys::ALOOPER_PREPARE_ALLOW_NON_CALLBACKS as c_int) };
     if looper.is_null() {
         return;
     }
@@ -122,7 +121,8 @@ fn run(package: String, latest: Arc<Mutex<Latest>>, running: Arc<AtomicBool>) {
         ndk_sys::ASENSOR_TYPE_GYROSCOPE,
         ndk_sys::ASENSOR_TYPE_ACCELEROMETER,
     ] {
-        let sensor = unsafe { ndk_sys::ASensorManager_getDefaultSensor(manager, sensor_type as c_int) };
+        let sensor =
+            unsafe { ndk_sys::ASensorManager_getDefaultSensor(manager, sensor_type as c_int) };
         if sensor.is_null() {
             continue;
         }

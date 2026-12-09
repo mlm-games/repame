@@ -14,7 +14,7 @@
 //!   [`context_key`], the gettext MO separator, so a contextual `.po`/`.csv`
 //!   entry keeps its context instead of losing it.
 //! - **Plurals.** [`plural_category`] selects a CLDR category with built-in
-//!   rules for `en`, `fr`, `de`, `es`, `ru`, `pl`, `ja` and `zh` (any other
+//!   rules for the languages repame catalogs ship in practice (any other
 //!   language uses the English rule). `.po`/`.csv` forms are positional, so
 //!   [`plural_index`] maps the category onto the gettext form order the file
 //!   used; RON catalogs name their forms by category directly. The two are
@@ -70,7 +70,7 @@ mod tests {
 
     #[test]
     fn plural_categories_match_cldr() {
-        use PluralCategory::{Few, Many, One, Other};
+        use PluralCategory::{Few, Many, One, Other, Two, Zero};
         let cases: &[(&str, u64, PluralCategory)] = &[
             ("en", 0, Other),
             ("en", 1, One),
@@ -106,6 +106,30 @@ mod tests {
             ("ja", 0, Other),
             ("ja", 2, Other),
             ("zh", 5, Other),
+            ("ar", 0, Zero),
+            ("ar", 2, Two),
+            ("ar", 5, Few),
+            ("ar", 50, Many),
+            ("ar", 100, Other),
+            ("cs", 3, Few),
+            ("cs", 5, Other),
+            ("fa", 0, One),
+            ("fa", 2, Other),
+            ("he", 2, Two),
+            ("he", 20, Many),
+            ("he", 3, Other),
+            ("hr", 21, One),
+            ("hr", 24, Few),
+            ("hr", 11, Other),
+            ("it", 20, Many),
+            ("it", 2, Other),
+            ("pt", 2, Other),
+            ("pt", 1_000_000, Many),
+            ("uk", 22, Few),
+            ("uk", 15, Many),
+            ("id", 1, Other),
+            ("ko", 1, Other),
+            ("vi", 1, Other),
         ];
         for &(language, n, expected) in cases {
             assert_eq!(

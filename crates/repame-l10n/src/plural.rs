@@ -75,18 +75,43 @@ impl fmt::Display for PluralCategory {
 
 /// Categories a language selects, in canonical order.
 ///
-/// Covers `en`, `fr`, `de`, `es`, `ru`, `pl`, `ja`, `zh`; any other language
-/// falls back to the English `[one, other]` set. `ja` and `zh` have a single
-/// form, so their only category is `other`.
+/// Covers the CLDR cardinal rules for the languages repame catalogs ship in
+/// practice; any other language falls back to the English `[one, other]`
+/// set. `ja`, `zh`, `id`, `ko` and `vi` have a single form, so their only
+/// category is `other`.
 pub fn plural_categories(language: &str) -> &'static [PluralCategory] {
     match language {
-        "ru" | "pl" => &[
+        "ar" => &[
+            PluralCategory::Zero,
+            PluralCategory::One,
+            PluralCategory::Two,
+            PluralCategory::Few,
+            PluralCategory::Many,
+            PluralCategory::Other,
+        ],
+        "ru" | "pl" | "uk" => &[
             PluralCategory::One,
             PluralCategory::Few,
             PluralCategory::Many,
             PluralCategory::Other,
         ],
-        "ja" | "zh" => &[PluralCategory::Other],
+        "he" | "iw" => &[
+            PluralCategory::One,
+            PluralCategory::Two,
+            PluralCategory::Many,
+            PluralCategory::Other,
+        ],
+        "cs" | "hr" => &[
+            PluralCategory::One,
+            PluralCategory::Few,
+            PluralCategory::Other,
+        ],
+        "it" | "pt" => &[
+            PluralCategory::One,
+            PluralCategory::Many,
+            PluralCategory::Other,
+        ],
+        "ja" | "zh" | "id" | "ko" | "vi" => &[PluralCategory::Other],
         _ => &[PluralCategory::One, PluralCategory::Other],
     }
 }
@@ -133,7 +158,92 @@ pub fn plural_category(language: &str, n: u64) -> PluralCategory {
                 PluralCategory::Other
             }
         }
-        "ja" | "zh" => PluralCategory::Other,
+        "ar" => {
+            let m100 = n % 100;
+            if n == 0 {
+                PluralCategory::Zero
+            } else if n == 1 {
+                PluralCategory::One
+            } else if n == 2 {
+                PluralCategory::Two
+            } else if (3..=10).contains(&m100) {
+                PluralCategory::Few
+            } else if (11..=99).contains(&m100) {
+                PluralCategory::Many
+            } else {
+                PluralCategory::Other
+            }
+        }
+        "cs" => {
+            if n == 1 {
+                PluralCategory::One
+            } else if (2..=4).contains(&n) {
+                PluralCategory::Few
+            } else {
+                PluralCategory::Other
+            }
+        }
+        "fa" => {
+            if n <= 1 {
+                PluralCategory::One
+            } else {
+                PluralCategory::Other
+            }
+        }
+        "he" | "iw" => {
+            if n == 1 {
+                PluralCategory::One
+            } else if n == 2 {
+                PluralCategory::Two
+            } else if n > 10 && n % 10 == 0 {
+                PluralCategory::Many
+            } else {
+                PluralCategory::Other
+            }
+        }
+        "hr" => {
+            let m10 = n % 10;
+            let m100 = n % 100;
+            if m10 == 1 && m100 != 11 {
+                PluralCategory::One
+            } else if (2..=4).contains(&m10) && !(12..=14).contains(&m100) {
+                PluralCategory::Few
+            } else {
+                PluralCategory::Other
+            }
+        }
+        "it" => {
+            if n == 1 {
+                PluralCategory::One
+            } else if n % 10 == 0 && n % 100 != 0 {
+                PluralCategory::Many
+            } else {
+                PluralCategory::Other
+            }
+        }
+        "pt" => {
+            if n == 1 {
+                PluralCategory::One
+            } else if n != 0 && n % 1_000_000 == 0 {
+                PluralCategory::Many
+            } else {
+                PluralCategory::Other
+            }
+        }
+        "uk" => {
+            let m10 = n % 10;
+            let m100 = n % 100;
+            if m10 == 1 && m100 != 11 {
+                PluralCategory::One
+            } else if (2..=4).contains(&m10) && !(12..=14).contains(&m100) {
+                PluralCategory::Few
+            } else if m10 == 0 || (5..=9).contains(&m10) || (11..=14).contains(&m100) {
+                PluralCategory::Many
+            } else {
+                PluralCategory::Other
+            }
+        }
+        "ja" | "zh" | "id" | "ko" | "vi" => PluralCategory::Other,
         _ => {
             if n == 1 {
                 PluralCategory::One

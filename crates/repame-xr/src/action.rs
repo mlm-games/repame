@@ -458,8 +458,13 @@ pub fn parse_binding_path(text: &str) -> XrResult<ParsedBindingPath> {
 
     let (profile, rest) = match segments.first() {
         Some(&"interaction_profiles") => {
-            let profile =
-                InteractionProfile::parse(text).map_err(|reason| bad_path(text, reason))?;
+            let [_, vendor, name, ..] = segments.as_slice() else {
+                return Err(bad_path(text, PathError::IncompleteProfile));
+            };
+            if vendor.is_empty() || name.is_empty() {
+                return Err(bad_path(text, PathError::IncompleteProfile));
+            }
+            let profile = InteractionProfile::new(*vendor, *name);
             (Some(profile), &segments[3..])
         }
         _ => (None, segments.as_slice()),

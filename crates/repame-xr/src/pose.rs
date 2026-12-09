@@ -142,10 +142,12 @@ impl Pose {
         let len_sq = orientation.length_squared();
         Self {
             position,
-            orientation: if len_sq.is_finite() && len_sq > 0.0 {
-                orientation / len_sq.sqrt()
-            } else {
+            orientation: if !len_sq.is_finite() {
                 orientation
+            } else if len_sq == 0.0 {
+                Quat::IDENTITY
+            } else {
+                orientation / len_sq.sqrt()
             },
         }
     }

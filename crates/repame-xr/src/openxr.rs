@@ -163,17 +163,6 @@ pub(crate) struct OpenXrBackend {
 impl OpenXrBackend {
     /// Create an instance, a system, a session and everything a frame needs.
     pub(crate) fn open(config: &SessionConfig) -> XrResult<Self> {
-        let binding = match config.graphics {
-            Some(GraphicsBinding::Vulkan(binding)) => binding,
-            None => {
-                return Err(XrError::Unsupported {
-                    backend: NAME,
-                    detail: "a session without the render layer's Vulkan handles; set \
-                             SessionConfig::graphics"
-                        .to_string(),
-                });
-            }
-        };
         check_names(config)?;
         let entry = load_entry()?;
         require_vulkan(&entry)?;
@@ -252,6 +241,17 @@ impl OpenXrBackend {
             requirements.max_api_version_supported
         );
 
+        let binding = match config.graphics {
+            Some(GraphicsBinding::Vulkan(binding)) => binding,
+            None => {
+                return Err(XrError::Unsupported {
+                    backend: NAME,
+                    detail: "a session without the render layer's Vulkan handles; set \
+                             SessionConfig::graphics"
+                        .to_string(),
+                });
+            }
+        };
         let create_info = ::openxr::vulkan::SessionCreateInfo {
             instance: binding.instance as *const c_void,
             physical_device: binding.physical_device as *const c_void,

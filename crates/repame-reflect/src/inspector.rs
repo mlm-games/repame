@@ -25,7 +25,11 @@ pub fn entities(world: &World, registry: &Registry) -> Vec<Entity> {
         .map(|entity| entity.id())
         .filter(|entity| registry.any_present(world, *entity))
         .collect();
-    entities.sort_by_key(|entity| entity.to_bits());
+    entities.sort_by(|a, b| {
+        a.index_u32()
+            .cmp(&b.index_u32())
+            .then_with(|| b.generation().to_bits().cmp(&a.generation().to_bits()))
+    });
     entities
 }
 

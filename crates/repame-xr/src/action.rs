@@ -461,7 +461,7 @@ pub fn parse_binding_path(text: &str) -> XrResult<ParsedBindingPath> {
             let [_, vendor, name, ..] = segments.as_slice() else {
                 return Err(bad_path(text, PathError::IncompleteProfile));
             };
-            if vendor.is_empty() || name.is_empty() {
+            if vendor.is_empty() || name.is_empty() || *name == "user" {
                 return Err(bad_path(text, PathError::IncompleteProfile));
             }
             let profile = InteractionProfile::new(*vendor, *name);

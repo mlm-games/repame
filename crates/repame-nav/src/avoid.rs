@@ -60,7 +60,7 @@ fn earliest_collision(
     horizon: f32,
 ) -> f32 {
     let d = neighbor.position - position;
-    let relative = (candidate - neighbor.velocity) * 0.5;
+    let relative = (neighbor.velocity - candidate) * 0.5;
     let c = d.dot(d) - radius_sum * radius_sum;
     if c < 0.0 {
         return 0.0;

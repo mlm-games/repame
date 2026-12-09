@@ -15,10 +15,6 @@ use crate::vec::NavVec;
 pub fn funnel<V: NavVec>(start: V, end: V, portals: &[[V; 2]]) -> Vec<V> {
     let mut path = Vec::with_capacity(portals.len() + 2);
     path.push(start);
-    if portals.is_empty() {
-        path.push(end);
-        return path;
-    }
 
     let mut apex = start;
     let mut left = start;
@@ -26,42 +22,60 @@ pub fn funnel<V: NavVec>(start: V, end: V, portals: &[[V; 2]]) -> Vec<V> {
     let mut right = start;
     let mut right_index = 0usize;
 
+    let total = portals.len() + 1;
     let mut i = 0usize;
-    while i < portals.len() {
-        let mut portal_left = portals[i][0];
-        let mut portal_right = portals[i][1];
-        if V::cross_apex(apex, portal_left, portal_right) < 0.0 {
-            core::mem::swap(&mut portal_left, &mut portal_right);
+    while i < total {
+        let [a, b] = if i < portals.len() {
+            portals[i]
+        } else {
+            [end, end]
+        };
+        let mut portal_right = a;
+        let mut portal_left = b;
+        if V::cross_apex(apex, portal_right, portal_left) < 0.0 {
+            core::mem::swap(&mut portal_right, &mut portal_left);
         }
 
-        if V::cross_apex(apex, left, portal_left) >= 0.0 {
-            if left == apex || V::cross_apex(apex, portal_left, right) > 0.0 {
-                left = portal_left;
-                left_index = i;
-            } else {
+        let snap_to_right =
+            portal_left != apex && right != apex && V::cross_apex(apex, right, portal_left) < 0.0;
+        let snap_to_left =
+            portal_right != apex && left != apex && V::cross_apex(apex, portal_right, left) < 0.0;
+        if snap_to_right || snap_to_left {
+            if snap_to_right && (!snap_to_left || right_index <= left_index) {
                 path.push(right);
                 apex = right;
                 left = apex;
                 right = apex;
                 left_index = right_index;
-                i = right_index;
-                continue;
-            }
-        }
-
-        if V::cross_apex(apex, right, portal_right) <= 0.0 {
-            if right == apex || V::cross_apex(apex, portal_right, left) < 0.0 {
-                right = portal_right;
-                right_index = i;
+                i = right_index + 1;
             } else {
                 path.push(left);
                 apex = left;
                 left = apex;
                 right = apex;
                 right_index = left_index;
-                i = left_index;
-                continue;
+                i = left_index + 1;
             }
+            continue;
+        }
+
+        if portal_left != apex
+            && (left == apex
+                || V::cross_apex(apex, left, portal_left) < 0.0
+                || (V::cross_apex(apex, left, portal_left) == 0.0
+                    && apex.distance(portal_left) < apex.distance(left)))
+        {
+            left = portal_left;
+            left_index = i;
+        }
+        if portal_right != apex
+            && (right == apex
+                || V::cross_apex(apex, portal_right, right) < 0.0
+                || (V::cross_apex(apex, portal_right, right) == 0.0
+                    && apex.distance(portal_right) < apex.distance(right)))
+        {
+            right = portal_right;
+            right_index = i;
         }
 
         i += 1;

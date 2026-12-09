@@ -110,7 +110,7 @@ impl<V: NavVec> NavigationAgent<V> {
         }
         let direction = waypoint.sub(position).normalized();
         let speed = if is_final {
-            let span = (distance - self.arrival_radius).max(0.0) / self.arrival_radius.max(1e-4);
+            let span = distance / (2.0 * self.arrival_radius.max(1e-4));
             self.max_speed * span.min(1.0)
         } else {
             self.max_speed

@@ -21,7 +21,7 @@ pub trait NavVec: Copy + PartialEq + core::fmt::Debug + Send + Sync + 'static {
     /// Dot product.
     fn dot(self, other: Self) -> f32;
     /// Signed area of the parallelogram spanned by the two vectors, measured
-    /// against the navigation plane normal (`+Z` for 2D, `+Y` for 3D).
+    /// in navigation-plane coordinates (XY for 2D, XZ for 3D).
     fn cross_up(self, other: Self) -> f32;
     /// Euclidean length.
     fn length(self) -> f32;
@@ -101,7 +101,7 @@ impl NavVec for Vec3 {
         Vec3::dot(self, other)
     }
     fn cross_up(self, other: Self) -> f32 {
-        self.z * other.x - self.x * other.z
+        self.x * other.z - self.z * other.x
     }
     fn length(self) -> f32 {
         Vec3::length(self)

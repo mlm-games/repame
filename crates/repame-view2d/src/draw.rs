@@ -388,7 +388,7 @@ struct PrepKey {
     actor: usize,
     frame: u64,
     tint: [u64; 4],
-    view: u64,
+    view: [u32; 3],
 }
 
 struct MixHasher(u64);
@@ -512,20 +512,6 @@ fn actors_surface_key(
         mix_u64(&mut hash, f64::from(draw.z).to_bits());
     }
     hash.finish()
-}
-
-fn view_key(view: &ViewTransform) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for bits in [
-        view.scale.to_bits(),
-        view.offset.x.to_bits(),
-        view.offset.y.to_bits(),
-    ] {
-        hash ^= bits;
-        hash = hash.wrapping_mul(0x100_0000_01b3);
-        hash ^= hash >> 29;
-    }
-    hash
 }
 
 /// Atlas resources backing [`ActorItem::Raster`] placements. The pixel data
@@ -753,7 +739,11 @@ fn emit_run(
                 actor: actor.0,
                 frame: (frame * 120.0).round().to_bits(),
                 tint: tint_key(head.tint),
-                view: view_key(view),
+                view: [
+                    view.scale.to_bits(),
+                    view.offset.x.to_bits(),
+                    view.offset.y.to_bits(),
+                ],
             };
             let source = if head.tint == DVec4::ONE {
                 raw.clone()

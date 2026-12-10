@@ -610,18 +610,20 @@ pub fn actors_view_mixed(
                     run_id,
                     &sorted,
                     entries,
-                    &group.0,
-                    &mut library,
-                    &prepared,
-                    &view,
-                    &camera,
-                    canvas_dp,
-                    world_size,
-                    density,
-                    atlas.as_deref(),
-                    rect,
-                    scene,
-                    &ctx,
+                    PaintInputs {
+                        medium: group.0,
+                        library: &mut library,
+                        prepared: &prepared,
+                        view: &view,
+                        camera: &camera,
+                        canvas_dp,
+                        world_size,
+                        density,
+                        atlas: atlas.as_deref(),
+                        rect,
+                        scene,
+                        ctx: &ctx,
+                    },
                 );
             }
             *order.borrow_mut() = sorted;
@@ -632,25 +634,42 @@ pub fn actors_view_mixed(
     UiBox(modifier)
 }
 
-#[allow(clippy::too_many_arguments)]
+struct PaintInputs<'a> {
+    medium: Medium,
+    library: &'a mut ActorLibrary,
+    prepared: &'a Rc<RefCell<HashMap<PrepKey, PreparedScene>>>,
+    view: &'a ViewTransform,
+    camera: &'a Camera2d,
+    canvas_dp: [f32; 2],
+    world_size: [f32; 2],
+    density: f32,
+    atlas: Option<&'a RasterAtlas>,
+    rect: Rect,
+    scene: &'a mut repose_core::Scene,
+    ctx: &'a RenderContext,
+}
+
 fn emit_run(
     run: std::ops::Range<usize>,
     run_id: u32,
     sorted: &[u32],
     entries: &[ActorDraw],
-    medium: &Medium,
-    library: &mut ActorLibrary,
-    prepared: &Rc<RefCell<HashMap<PrepKey, PreparedScene>>>,
-    view: &ViewTransform,
-    camera: &Camera2d,
-    canvas_dp: [f32; 2],
-    world_size: [f32; 2],
-    density: f32,
-    atlas: Option<&RasterAtlas>,
-    rect: Rect,
-    scene: &mut repose_core::Scene,
-    ctx: &RenderContext,
+    inputs: PaintInputs<'_>,
 ) {
+    let PaintInputs {
+        medium,
+        library,
+        prepared,
+        view,
+        camera,
+        canvas_dp,
+        world_size,
+        density,
+        atlas,
+        rect,
+        scene,
+        ctx,
+    } = inputs;
     match medium {
         Medium::Rect => {
             let mesh = unit_quad();

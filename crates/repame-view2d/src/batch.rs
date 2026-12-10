@@ -303,6 +303,7 @@ pub struct SpriteBatch {
     desc: BatchDesc,
     camera: [[f32; 4]; 4],
     instances: Vec<BatchInstance>,
+    static_instances: Vec<BatchInstance>,
     uploads: Vec<AtlasUpload>,
     light_source: Option<String>,
     light_modulate: [f32; 3],
@@ -319,6 +320,7 @@ impl SpriteBatch {
             desc,
             camera: Mat4::IDENTITY.to_cols_array_2d(),
             instances: Vec::new(),
+            static_instances: Vec::new(),
             uploads: Vec::new(),
             light_source: None,
             light_modulate: [1.0, 1.0, 1.0],
@@ -331,6 +333,7 @@ impl SpriteBatch {
 
     pub fn clear(&mut self) {
         self.instances.clear();
+        self.static_instances.clear();
         self.uploads.clear();
     }
 
@@ -489,13 +492,87 @@ impl SpriteBatch {
         blend: SpriteBlend,
         light_mask: u32,
     ) {
+        Self::push_instance(
+            &mut self.instances,
+            self.desc.layer_size,
+            center,
+            size,
+            rotation,
+            anchor,
+            flip_x,
+            flip_y,
+            uv_min,
+            uv_max,
+            tint,
+            page,
+            z,
+            blend,
+            light_mask,
+        );
+    }
+
+    /// Push a sprite that does not move between frames. Static instances
+    /// upload to their own buffer only when their sorted content changes and
+    /// draw before dynamic instances, so a mostly-static scene re-uploads
+    /// only its movers.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_static(
+        &mut self,
+        center: [f32; 2],
+        size: [f32; 2],
+        rotation: f32,
+        anchor: [f32; 2],
+        flip_x: bool,
+        flip_y: bool,
+        uv_min: [f32; 2],
+        uv_max: [f32; 2],
+        tint: [f32; 4],
+        page: u32,
+    ) {
+        Self::push_instance(
+            &mut self.static_instances,
+            self.desc.layer_size,
+            center,
+            size,
+            rotation,
+            anchor,
+            flip_x,
+            flip_y,
+            uv_min,
+            uv_max,
+            tint,
+            page,
+            0.0,
+            SpriteBlend::Alpha,
+            1,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_instance(
+        instances: &mut Vec<BatchInstance>,
+        layer_size: u32,
+        center: [f32; 2],
+        size: [f32; 2],
+        rotation: f32,
+        anchor: [f32; 2],
+        flip_x: bool,
+        flip_y: bool,
+        uv_min: [f32; 2],
+        uv_max: [f32; 2],
+        tint: [f32; 4],
+        page: u32,
+        z: f32,
+        blend: SpriteBlend,
+        light_mask: u32,
+    ) {
         let (row0, row1) = instance_rows(center, size, rotation, anchor, flip_x, flip_y);
         let flags = match blend {
             SpriteBlend::Alpha => 0,
             SpriteBlend::Additive => 1,
             SpriteBlend::Multiply => 2,
         };
-        self.instances.push(BatchInstance {
+        instances.push(BatchInstance {
             row0,
             row1,
             uv_min,
@@ -504,7 +581,7 @@ impl SpriteBatch {
             page: page as f32,
             z,
             flags,
-            texel: 0.5 / self.desc.layer_size.max(1) as f32,
+            texel: 0.5 / layer_size.max(1) as f32,
             layer: light_mask.trailing_zeros(),
         });
     }
@@ -517,6 +594,28 @@ impl SpriteBatch {
     /// directly.
     pub fn push_sprite(&mut self, s: &SpriteInstance) {
         self.push_blended_masked(
+            [s.center.x, s.center.y],
+            [s.size.x, s.size.y],
+            s.rotation,
+            [s.anchor.x, s.anchor.y],
+            s.flip_x,
+            s.flip_y,
+            [s.uv_min.x, s.uv_min.y],
+            [s.uv_max.x, s.uv_max.y],
+            super::rgba8(s.color).to_linear(),
+            s.page,
+            s.z,
+            s.blend,
+            s.light_mask,
+        );
+    }
+
+    /// Bridge a snapshot sprite that does not move between frames into the
+    /// static range; see [`Self::push_static`].
+    pub fn push_sprite_static(&mut self, s: &SpriteInstance) {
+        Self::push_instance(
+            &mut self.static_instances,
+            self.desc.layer_size,
             [s.center.x, s.center.y],
             [s.size.x, s.size.y],
             s.rotation,
@@ -596,6 +695,12 @@ struct BatchEntry {
     stats_instances: usize,
     stats_uploaded_bytes: u64,
     stats_skipped_uploads: u64,
+    static_instances: wgpu::Buffer,
+    static_cap: usize,
+    static_last: Vec<BatchInstance>,
+    static_last_alpha: u32,
+    static_last_multiply_end: u32,
+    static_last_total: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -999,6 +1104,12 @@ impl SpriteBatch {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let static_instances = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sprite_batch_static_instances"),
+            size: (self.static_instances.len().max(1) * size_of::<BatchInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let cam_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sprite_batch_cam_bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -1199,6 +1310,12 @@ impl SpriteBatch {
             stats_instances: 0,
             stats_uploaded_bytes: 0,
             stats_skipped_uploads: 0,
+            static_instances,
+            static_cap: self.static_instances.len().max(1),
+            static_last: Vec::new(),
+            static_last_alpha: 0,
+            static_last_multiply_end: 0,
+            static_last_total: 0,
         };
         resources
             .get_mut::<BatchResources>()
@@ -1382,6 +1499,41 @@ impl SpriteBatch {
             return Vec::new();
         };
         res.sorted_scratch.clear();
+        res.sorted_scratch.extend_from_slice(&self.static_instances);
+        Self::sort_instances(&mut res.sorted_scratch);
+        let (static_alpha, static_multiply_end) = Self::blend_ranges(&res.sorted_scratch);
+        let static_total = res.sorted_scratch.len() as u32;
+        if res.sorted_scratch.len() > res.static_cap {
+            let new_cap = res.sorted_scratch.len().next_power_of_two().max(64);
+            res.static_instances = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("sprite_batch_static_instances"),
+                size: (new_cap * size_of::<BatchInstance>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            res.static_cap = new_cap;
+            res.static_last.clear();
+        }
+        let static_dirty = bytemuck::cast_slice::<BatchInstance, u8>(&res.static_last)
+            != bytemuck::cast_slice::<BatchInstance, u8>(&res.sorted_scratch);
+        let mut uploaded_bytes: u64 = 0;
+        if static_dirty {
+            if !res.sorted_scratch.is_empty() {
+                queue.write_buffer(
+                    &res.static_instances,
+                    0,
+                    bytemuck::cast_slice(&res.sorted_scratch),
+                );
+                uploaded_bytes += (res.sorted_scratch.len() * size_of::<BatchInstance>()) as u64;
+            }
+            res.static_last.clear();
+            res.static_last.extend_from_slice(&res.sorted_scratch);
+        }
+        res.static_last_alpha = static_alpha;
+        res.static_last_multiply_end = static_multiply_end;
+        res.static_last_total = static_total;
+
+        res.sorted_scratch.clear();
         res.sorted_scratch.extend_from_slice(&self.instances);
         Self::sort_instances(&mut res.sorted_scratch);
         let (alpha, multiply_end) = Self::blend_ranges(&res.sorted_scratch);
@@ -1412,18 +1564,18 @@ impl SpriteBatch {
         }
         let instances_dirty = bytemuck::cast_slice::<BatchInstance, u8>(&res.last_instances)
             != bytemuck::cast_slice::<BatchInstance, u8>(&res.sorted_scratch);
-        res.stats_instances = res.sorted_scratch.len();
+        res.stats_instances = static_total as usize + res.sorted_scratch.len();
         if instances_dirty {
             if !res.sorted_scratch.is_empty() {
                 queue.write_buffer(&res.instances, 0, bytemuck::cast_slice(&res.sorted_scratch));
             }
             res.stats_uploaded_bytes =
-                (res.sorted_scratch.len() * size_of::<BatchInstance>()) as u64;
+                uploaded_bytes + (res.sorted_scratch.len() * size_of::<BatchInstance>()) as u64;
             res.last_instances.clear();
             res.last_instances.extend_from_slice(&res.sorted_scratch);
         } else {
             res.stats_skipped_uploads += 1;
-            res.stats_uploaded_bytes = 0;
+            res.stats_uploaded_bytes = uploaded_bytes;
         }
         let atlas = res.atlas.clone();
         // The atlas trails `desc.uploads_gen` until the generation's uploads
@@ -1570,13 +1722,28 @@ fn draw_batch_with_pass<P: BatchRenderPass>(
     let Some(res) = all.batches.get(id) else {
         return;
     };
-    if res.last_total == 0 {
+    if res.last_total == 0 && res.static_last_total == 0 {
         return;
     }
     rpass.set_bind_group(0, &res.cam_bind, &[]);
     rpass.set_bind_group(1, &res.atlas.tex_bind, &[]);
     rpass.set_bind_group(2, res.light_bind.as_ref(), &[]);
     rpass.set_vertex_buffer(0, res.corners.slice(..));
+    if res.static_last_total > 0 {
+        rpass.set_vertex_buffer(1, res.static_instances.slice(..));
+        if res.static_last_alpha > 0 {
+            rpass.set_pipeline(&res.pipeline_alpha);
+            rpass.draw(0..6, 0..res.static_last_alpha);
+        }
+        if res.static_last_multiply_end > res.static_last_alpha {
+            rpass.set_pipeline(&res.pipeline_multiply);
+            rpass.draw(0..6, res.static_last_alpha..res.static_last_multiply_end);
+        }
+        if res.static_last_total > res.static_last_multiply_end {
+            rpass.set_pipeline(&res.pipeline_additive);
+            rpass.draw(0..6, res.static_last_multiply_end..res.static_last_total);
+        }
+    }
     rpass.set_vertex_buffer(1, res.instances.slice(..));
     if res.last_alpha > 0 {
         rpass.set_pipeline(&res.pipeline_alpha);

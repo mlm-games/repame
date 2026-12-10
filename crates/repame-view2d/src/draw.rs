@@ -391,6 +391,129 @@ struct PrepKey {
     view: u64,
 }
 
+struct MixHasher(u64);
+
+impl std::hash::Hasher for MixHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 ^= u64::from(byte);
+            self.0 = self.0.rotate_left(7).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+fn mix_u64(hash: &mut MixHasher, value: u64) {
+    use std::hash::Hasher;
+    hash.write_u64(value.wrapping_add(0x9e37_79b9_7f4a_7c15));
+    hash.0 = hash.0.rotate_left(11);
+}
+
+fn actors_surface_key(
+    entries: &[ActorDraw],
+    camera: &Camera2d,
+    world_size: [f32; 2],
+    rect: Rect,
+    density: f32,
+    atlas: Option<&RasterAtlas>,
+    any_dirty_images: bool,
+    library_len: usize,
+) -> u64 {
+    use std::hash::Hash;
+    let mut hash = MixHasher(0xcbf2_9ce4_8422_2325);
+    mix_u64(&mut hash, entries.len() as u64);
+    mix_u64(&mut hash, u64::from(any_dirty_images));
+    mix_u64(&mut hash, library_len as u64);
+    mix_u64(&mut hash, f64::from(density).to_bits());
+    mix_u64(&mut hash, rect.x.to_bits() as u64);
+    mix_u64(&mut hash, rect.y.to_bits() as u64);
+    mix_u64(&mut hash, rect.w.to_bits() as u64);
+    mix_u64(&mut hash, rect.h.to_bits() as u64);
+    for value in world_size {
+        mix_u64(&mut hash, f64::from(value).to_bits());
+    }
+    mix_u64(&mut hash, camera.center.x.to_bits() as u64);
+    mix_u64(&mut hash, camera.center.y.to_bits() as u64);
+    mix_u64(&mut hash, camera.offset.x.to_bits() as u64);
+    mix_u64(&mut hash, camera.offset.y.to_bits() as u64);
+    mix_u64(&mut hash, camera.units_per_pixel.to_bits() as u64);
+    mix_u64(&mut hash, camera.zoom.to_bits() as u64);
+    mix_u64(&mut hash, camera.roll.to_bits() as u64);
+    std::mem::discriminant(camera.fit).hash(&mut hash);
+    if let Some(atlas) = atlas {
+        mix_u64(&mut hash, atlas.batch_id.len() as u64);
+        for byte in atlas.batch_id.bytes() {
+            mix_u64(&mut hash, u64::from(byte));
+        }
+        mix_u64(&mut hash, u64::from(atlas.desc.layer_size));
+        mix_u64(&mut hash, u64::from(atlas.desc.layers));
+        mix_u64(&mut hash, atlas.desc.uploads_gen);
+        std::mem::discriminant(atlas.desc.filter).hash(&mut hash);
+        mix_u64(&mut hash, atlas.uploads.len() as u64);
+        for upload in atlas.uploads.iter() {
+            mix_u64(&mut hash, u64::from(upload.page));
+            mix_u64(&mut hash, u64::from(upload.x));
+            mix_u64(&mut hash, u64::from(upload.y));
+            mix_u64(&mut hash, u64::from(upload.w));
+            mix_u64(&mut hash, u64::from(upload.h));
+            mix_u64(&mut hash, upload.rgba.len() as u64);
+        }
+    }
+    for draw in entries {
+        match draw.item {
+            ActorItem::Rig { actor, frame } => {
+                mix_u64(&mut hash, 1);
+                mix_u64(&mut hash, actor.0 as u64);
+                mix_u64(&mut hash, frame.to_bits());
+            }
+            ActorItem::Raster {
+                page,
+                uv_min,
+                uv_max,
+                size,
+            } => {
+                mix_u64(&mut hash, 2);
+                mix_u64(&mut hash, u64::from(page));
+                for value in uv_min.iter().chain(uv_max.iter()).chain(size.iter()) {
+                    mix_u64(&mut hash, f64::from(*value).to_bits());
+                }
+            }
+            ActorItem::Rect { half } => {
+                mix_u64(&mut hash, 3);
+                for value in half {
+                    mix_u64(&mut hash, f64::from(value).to_bits());
+                }
+            }
+        }
+        mix_u64(&mut hash, draw.world.x.to_bits());
+        mix_u64(&mut hash, draw.world.y.to_bits());
+        mix_u64(&mut hash, draw.rotation.to_bits());
+        mix_u64(&mut hash, draw.scale.x.to_bits());
+        mix_u64(&mut hash, draw.scale.y.to_bits());
+        mix_u64(&mut hash, draw.anchor.x.to_bits());
+        mix_u64(&mut hash, draw.anchor.y.to_bits());
+        mix_u64(&mut hash, draw.tint.x.to_bits());
+        mix_u64(&mut hash, draw.tint.y.to_bits());
+        mix_u64(&mut hash, draw.tint.z.to_bits());
+        mix_u64(&mut hash, draw.tint.w.to_bits());
+        match draw.clip {
+            None => mix_u64(&mut hash, 0),
+            Some(clip) => {
+                mix_u64(&mut hash, 1);
+                for value in clip {
+                    mix_u64(&mut hash, value.to_bits());
+                }
+            }
+        }
+        std::mem::discriminant(draw.blend).hash(&mut hash);
+        mix_u64(&mut hash, f64::from(draw.z).to_bits());
+    }
+    hash.finish()
+}
+
 fn view_key(view: &ViewTransform) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for bits in [
@@ -433,6 +556,7 @@ pub fn actors_view_mixed(
 
     let prepared: Rc<RefCell<HashMap<PrepKey, PreparedScene>>> = Rc::default();
     let order: Rc<RefCell<Vec<u32>>> = Rc::default();
+    let cached_nodes: Rc<RefCell<Option<(u64, Rc<Vec<SceneNode>>)>>> = Rc::default();
 
     let modifier = Modifier::new().fill_max_size().hit_passthrough().painter(
         move |scene: &mut repose_core::Scene, rect: Rect, _alpha: f32| {
@@ -444,6 +568,33 @@ pub fn actors_view_mixed(
             let view = camera_view_px(&camera, canvas_dp, world_size, f64::from(density));
 
             let entries = draws.as_slice();
+            let (any_dirty_images, library_len) = {
+                let library = library.borrow();
+                (
+                    library
+                        .entries
+                        .iter()
+                        .any(|entry| entry.host.borrow().dirty_images),
+                    library.entries.len(),
+                )
+            };
+            let surface_key = actors_surface_key(
+                entries,
+                &camera,
+                world_size,
+                rect,
+                density,
+                atlas.as_deref(),
+                any_dirty_images,
+                library_len,
+            );
+            if let Some((cached_key, nodes)) = cached_nodes.borrow().as_ref()
+                && *cached_key == surface_key
+            {
+                scene.nodes.extend(nodes.iter().cloned());
+                return;
+            }
+            let nodes_start = scene.nodes.len();
             let mut sorted = std::mem::take(&mut *order.borrow_mut());
             sorted.clear();
             sorted.extend(0..entries.len() as u32);
@@ -488,6 +639,8 @@ pub fn actors_view_mixed(
                 );
             }
             *order.borrow_mut() = sorted;
+            *cached_nodes.borrow_mut() =
+                Some((surface_key, Rc::new(scene.nodes[nodes_start..].to_vec())));
         },
     );
     UiBox(modifier)

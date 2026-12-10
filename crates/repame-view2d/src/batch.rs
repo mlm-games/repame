@@ -660,19 +660,62 @@ struct AtlasResources {
     starved_gen: Arc<Mutex<Option<u64>>>,
 }
 
+struct InstanceSlot {
+    buffer: wgpu::Buffer,
+    cap: usize,
+    last: Vec<BatchInstance>,
+    alpha: u32,
+    multiply_end: u32,
+    total: u32,
+    label: &'static str,
+}
+
+impl InstanceSlot {
+    fn upload_sorted(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        sorted: &[BatchInstance],
+        alpha: u32,
+        multiply_end: u32,
+        total: u32,
+    ) -> (bool, u64) {
+        if sorted.len() > self.cap {
+            let new_cap = sorted.len().next_power_of_two().max(64);
+            self.buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(self.label),
+                size: (new_cap * size_of::<BatchInstance>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.cap = new_cap;
+            self.last.clear();
+        }
+        let dirty = bytemuck::cast_slice::<BatchInstance, u8>(&self.last)
+            != bytemuck::cast_slice::<BatchInstance, u8>(sorted);
+        let mut uploaded = 0;
+        if dirty {
+            if !sorted.is_empty() {
+                queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(sorted));
+                uploaded = (sorted.len() * size_of::<BatchInstance>()) as u64;
+            }
+            self.last.clear();
+            self.last.extend_from_slice(sorted);
+        }
+        self.alpha = alpha;
+        self.multiply_end = multiply_end;
+        self.total = total;
+        (dirty, uploaded)
+    }
+}
+
 struct BatchEntry {
     key: (wgpu::TextureFormat, u32, u32, u32, TextureFilter),
     pipeline_alpha: wgpu::RenderPipeline,
     pipeline_multiply: wgpu::RenderPipeline,
     pipeline_additive: wgpu::RenderPipeline,
     corners: wgpu::Buffer,
-    instances: wgpu::Buffer,
-    instance_cap: usize,
-    /// Sorted ranges: `0..alpha` alpha, `alpha..multiply_end` multiply,
-    /// `multiply_end..total` additive.
-    last_alpha: u32,
-    last_multiply_end: u32,
-    last_total: u32,
+    slot: InstanceSlot,
     camera: wgpu::Buffer,
     cam_bind: wgpu::BindGroup,
     atlas: Arc<AtlasResources>,
@@ -689,19 +732,13 @@ struct BatchEntry {
     /// setup is loud once instead of every frame.
     light_starved: bool,
     sorted_scratch: Vec<BatchInstance>,
-    last_instances: Vec<BatchInstance>,
     last_camera: [[f32; 4]; 4],
     camera_uploaded: bool,
     stats_instances: usize,
     stats_uploaded_bytes: u64,
     stats_skipped_uploads: u64,
     stats_prepare_ms: f32,
-    static_instances: wgpu::Buffer,
-    static_cap: usize,
-    static_last: Vec<BatchInstance>,
-    static_last_alpha: u32,
-    static_last_multiply_end: u32,
-    static_last_total: u32,
+    static_slot: InstanceSlot,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1293,11 +1330,15 @@ impl SpriteBatch {
             pipeline_multiply,
             pipeline_additive,
             corners,
-            instances,
-            instance_cap: self.instances.len().max(1),
-            last_alpha: 0,
-            last_multiply_end: 0,
-            last_total: 0,
+            slot: InstanceSlot {
+                buffer: instances,
+                cap: self.instances.len().max(1),
+                last: Vec::new(),
+                alpha: 0,
+                multiply_end: 0,
+                total: 0,
+                label: "sprite_batch_instances",
+            },
             camera,
             cam_bind,
             atlas,
@@ -1307,19 +1348,21 @@ impl SpriteBatch {
             light_key: None,
             light_starved: false,
             sorted_scratch: Vec::new(),
-            last_instances: Vec::new(),
             last_camera: [[0.0; 4]; 4],
             camera_uploaded: false,
             stats_instances: 0,
             stats_uploaded_bytes: 0,
             stats_skipped_uploads: 0,
             stats_prepare_ms: 0.0,
-            static_instances,
-            static_cap: self.static_instances.len().max(1),
-            static_last: Vec::new(),
-            static_last_alpha: 0,
-            static_last_multiply_end: 0,
-            static_last_total: 0,
+            static_slot: InstanceSlot {
+                buffer: static_instances,
+                cap: self.static_instances.len().max(1),
+                last: Vec::new(),
+                alpha: 0,
+                multiply_end: 0,
+                total: 0,
+                label: "sprite_batch_static_instances",
+            },
         };
         resources
             .get_mut::<BatchResources>()
@@ -1330,25 +1373,6 @@ impl SpriteBatch {
             .get_mut::<BatchResources>()
             .expect("batch resources initialized")
             .prune_atlases();
-    }
-
-    /// Record this batch's instance counts after uploading. Split out so
-    /// sibling payloads (e.g. viewport views rebuilding the batch per
-    /// frame) can share one prepared pipeline.
-    fn finish_prepare(
-        &self,
-        alpha: u32,
-        multiply_end: u32,
-        total: u32,
-        resources: &mut CallbackResources,
-    ) {
-        if let Some(all) = resources.get_mut::<BatchResources>()
-            && let Some(res) = all.batches.get_mut(self.id.as_str())
-        {
-            res.last_alpha = alpha;
-            res.last_multiply_end = multiply_end;
-            res.last_total = total;
-        }
     }
 
     /// Point this batch at the light map the renderer's `finish_prepare` hook
@@ -1508,35 +1532,14 @@ impl SpriteBatch {
         Self::sort_instances(&mut res.sorted_scratch);
         let (static_alpha, static_multiply_end) = Self::blend_ranges(&res.sorted_scratch);
         let static_total = res.sorted_scratch.len() as u32;
-        if res.sorted_scratch.len() > res.static_cap {
-            let new_cap = res.sorted_scratch.len().next_power_of_two().max(64);
-            res.static_instances = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("sprite_batch_static_instances"),
-                size: (new_cap * size_of::<BatchInstance>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            res.static_cap = new_cap;
-            res.static_last.clear();
-        }
-        let static_dirty = bytemuck::cast_slice::<BatchInstance, u8>(&res.static_last)
-            != bytemuck::cast_slice::<BatchInstance, u8>(&res.sorted_scratch);
-        let mut uploaded_bytes: u64 = 0;
-        if static_dirty {
-            if !res.sorted_scratch.is_empty() {
-                queue.write_buffer(
-                    &res.static_instances,
-                    0,
-                    bytemuck::cast_slice(&res.sorted_scratch),
-                );
-                uploaded_bytes += (res.sorted_scratch.len() * size_of::<BatchInstance>()) as u64;
-            }
-            res.static_last.clear();
-            res.static_last.extend_from_slice(&res.sorted_scratch);
-        }
-        res.static_last_alpha = static_alpha;
-        res.static_last_multiply_end = static_multiply_end;
-        res.static_last_total = static_total;
+        let (_, static_uploaded) = res.static_slot.upload_sorted(
+            device,
+            queue,
+            &res.sorted_scratch,
+            static_alpha,
+            static_multiply_end,
+            static_total,
+        );
 
         res.sorted_scratch.clear();
         res.sorted_scratch.extend_from_slice(&self.instances);
@@ -1544,17 +1547,6 @@ impl SpriteBatch {
         let (alpha, multiply_end) = Self::blend_ranges(&res.sorted_scratch);
         let total = res.sorted_scratch.len() as u32;
 
-        if res.sorted_scratch.len() > res.instance_cap {
-            let new_cap = res.sorted_scratch.len().next_power_of_two().max(64);
-            res.instances = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("sprite_batch_instances"),
-                size: (new_cap * size_of::<BatchInstance>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            res.instance_cap = new_cap;
-            res.last_instances.clear();
-        }
         let camera_dirty = !res.camera_uploaded || res.last_camera != self.camera;
         if camera_dirty {
             queue.write_buffer(
@@ -1567,20 +1559,20 @@ impl SpriteBatch {
             res.last_camera = self.camera;
             res.camera_uploaded = true;
         }
-        let instances_dirty = bytemuck::cast_slice::<BatchInstance, u8>(&res.last_instances)
-            != bytemuck::cast_slice::<BatchInstance, u8>(&res.sorted_scratch);
-        res.stats_instances = static_total as usize + res.sorted_scratch.len();
+        let (instances_dirty, dynamic_uploaded) = res.slot.upload_sorted(
+            device,
+            queue,
+            &res.sorted_scratch,
+            alpha,
+            multiply_end,
+            total,
+        );
+        res.stats_instances = static_total as usize + total as usize;
         if instances_dirty {
-            if !res.sorted_scratch.is_empty() {
-                queue.write_buffer(&res.instances, 0, bytemuck::cast_slice(&res.sorted_scratch));
-            }
-            res.stats_uploaded_bytes =
-                uploaded_bytes + (res.sorted_scratch.len() * size_of::<BatchInstance>()) as u64;
-            res.last_instances.clear();
-            res.last_instances.extend_from_slice(&res.sorted_scratch);
+            res.stats_uploaded_bytes = static_uploaded + dynamic_uploaded;
         } else {
             res.stats_skipped_uploads += 1;
-            res.stats_uploaded_bytes = uploaded_bytes;
+            res.stats_uploaded_bytes = static_uploaded;
         }
         let atlas = res.atlas.clone();
         // The atlas trails `desc.uploads_gen` until the generation's uploads
@@ -1594,7 +1586,6 @@ impl SpriteBatch {
             self.report_atlas_starved(&atlas);
             res.stats_prepare_ms =
                 (web_time::Instant::now() - prepare_start).as_secs_f32() * 1000.0;
-            self.finish_prepare(alpha, multiply_end, total, resources);
             return Vec::new();
         }
         let mut wrote_any = false;
@@ -1651,7 +1642,6 @@ impl SpriteBatch {
             *generation = Some(self.desc.uploads_gen);
         }
         res.stats_prepare_ms = (web_time::Instant::now() - prepare_start).as_secs_f32() * 1000.0;
-        self.finish_prepare(alpha, multiply_end, total, resources);
         Vec::new()
     }
 
@@ -1730,40 +1720,40 @@ fn draw_batch_with_pass<P: BatchRenderPass>(
     let Some(res) = all.batches.get(id) else {
         return;
     };
-    if res.last_total == 0 && res.static_last_total == 0 {
+    if res.slot.total == 0 && res.static_slot.total == 0 {
         return;
     }
     rpass.set_bind_group(0, &res.cam_bind, &[]);
     rpass.set_bind_group(1, &res.atlas.tex_bind, &[]);
     rpass.set_bind_group(2, res.light_bind.as_ref(), &[]);
     rpass.set_vertex_buffer(0, res.corners.slice(..));
-    if res.static_last_total > 0 {
-        rpass.set_vertex_buffer(1, res.static_instances.slice(..));
-        if res.static_last_alpha > 0 {
+    if res.static_slot.total > 0 {
+        rpass.set_vertex_buffer(1, res.static_slot.buffer.slice(..));
+        if res.static_slot.alpha > 0 {
             rpass.set_pipeline(&res.pipeline_alpha);
-            rpass.draw(0..6, 0..res.static_last_alpha);
+            rpass.draw(0..6, 0..res.static_slot.alpha);
         }
-        if res.static_last_multiply_end > res.static_last_alpha {
+        if res.static_slot.multiply_end > res.static_slot.alpha {
             rpass.set_pipeline(&res.pipeline_multiply);
-            rpass.draw(0..6, res.static_last_alpha..res.static_last_multiply_end);
+            rpass.draw(0..6, res.static_slot.alpha..res.static_slot.multiply_end);
         }
-        if res.static_last_total > res.static_last_multiply_end {
+        if res.static_slot.total > res.static_slot.multiply_end {
             rpass.set_pipeline(&res.pipeline_additive);
-            rpass.draw(0..6, res.static_last_multiply_end..res.static_last_total);
+            rpass.draw(0..6, res.static_slot.multiply_end..res.static_slot.total);
         }
     }
-    rpass.set_vertex_buffer(1, res.instances.slice(..));
-    if res.last_alpha > 0 {
+    rpass.set_vertex_buffer(1, res.slot.buffer.slice(..));
+    if res.slot.alpha > 0 {
         rpass.set_pipeline(&res.pipeline_alpha);
-        rpass.draw(0..6, 0..res.last_alpha);
+        rpass.draw(0..6, 0..res.slot.alpha);
     }
-    if res.last_multiply_end > res.last_alpha {
+    if res.slot.multiply_end > res.slot.alpha {
         rpass.set_pipeline(&res.pipeline_multiply);
-        rpass.draw(0..6, res.last_alpha..res.last_multiply_end);
+        rpass.draw(0..6, res.slot.alpha..res.slot.multiply_end);
     }
-    if res.last_total > res.last_multiply_end {
+    if res.slot.total > res.slot.multiply_end {
         rpass.set_pipeline(&res.pipeline_additive);
-        rpass.draw(0..6, res.last_multiply_end..res.last_total);
+        rpass.draw(0..6, res.slot.multiply_end..res.slot.total);
     }
 }
 

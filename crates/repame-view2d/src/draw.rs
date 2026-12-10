@@ -388,6 +388,21 @@ struct PrepKey {
     actor: usize,
     frame: u64,
     tint: [u64; 4],
+    view: u64,
+}
+
+fn view_key(view: &ViewTransform) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for bits in [
+        view.scale.to_bits(),
+        view.offset.x.to_bits(),
+        view.offset.y.to_bits(),
+    ] {
+        hash ^= bits;
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+        hash ^= hash >> 29;
+    }
+    hash
 }
 
 /// Atlas resources backing [`ActorItem::Raster`] placements. The pixel data
@@ -429,15 +444,10 @@ pub fn actors_view_mixed(
             let view = camera_view_px(&camera, canvas_dp, world_size, f64::from(density));
 
             let entries = draws.as_slice();
-            {
-                let mut order = order.borrow_mut();
-                order.clear();
-                order.extend(0..entries.len() as u32);
-                order.sort_by(|a, b| compare_draws(&entries[*a as usize], &entries[*b as usize]));
-            }
-
-            prepared.borrow_mut().clear();
-            let sorted: Vec<u32> = order.borrow().clone();
+            let mut sorted = std::mem::take(&mut *order.borrow_mut());
+            sorted.clear();
+            sorted.extend(0..entries.len() as u32);
+            sorted.sort_by(|a, b| compare_draws(&entries[*a as usize], &entries[*b as usize]));
             let mut library = library.borrow_mut();
             let mut cursor = 0usize;
             let mut run_index = 0u32;
@@ -477,6 +487,7 @@ pub fn actors_view_mixed(
                     &ctx,
                 );
             }
+            *order.borrow_mut() = sorted;
         },
     );
     UiBox(modifier)
@@ -587,8 +598,9 @@ fn emit_run(
 
             let key = PrepKey {
                 actor: actor.0,
-                frame: frame.to_bits(),
+                frame: (frame * 120.0).round().to_bits(),
                 tint: tint_key(head.tint),
+                view: view_key(view),
             };
             let source = if head.tint == DVec4::ONE {
                 raw.clone()
@@ -599,6 +611,9 @@ fn emit_run(
             if !images {
                 let mut cache = prepared.borrow_mut();
                 if !cache.contains_key(&key) {
+                    if cache.len() >= 512 {
+                        cache.clear();
+                    }
                     cache.insert(key, renderer.prepare(&source, view));
                 }
                 let base = cache.get(&key).expect("inserted above");

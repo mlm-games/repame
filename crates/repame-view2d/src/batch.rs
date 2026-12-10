@@ -589,6 +589,30 @@ struct BatchEntry {
     /// Whether the missing-light-map warning was already logged, so a broken
     /// setup is loud once instead of every frame.
     light_starved: bool,
+    sorted_scratch: Vec<BatchInstance>,
+    last_instances: Vec<BatchInstance>,
+    last_camera: [[f32; 4]; 4],
+    camera_uploaded: bool,
+    stats_instances: usize,
+    stats_uploaded_bytes: u64,
+    stats_skipped_uploads: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BatchStats {
+    pub instances: usize,
+    pub uploaded_bytes: u64,
+    pub skipped_uploads: u64,
+}
+
+pub fn batch_stats(resources: &CallbackResources, id: &str) -> Option<BatchStats> {
+    let all = resources.get::<BatchResources>()?;
+    let entry = all.batches.get(id)?;
+    Some(BatchStats {
+        instances: entry.stats_instances,
+        uploaded_bytes: entry.stats_uploaded_bytes,
+        skipped_uploads: entry.stats_skipped_uploads,
+    })
 }
 
 struct BatchResources {
@@ -1168,6 +1192,13 @@ impl SpriteBatch {
             light_bind,
             light_key: None,
             light_starved: false,
+            sorted_scratch: Vec::new(),
+            last_instances: Vec::new(),
+            last_camera: [[0.0; 4]; 4],
+            camera_uploaded: false,
+            stats_instances: 0,
+            stats_uploaded_bytes: 0,
+            stats_skipped_uploads: 0,
         };
         resources
             .get_mut::<BatchResources>()
@@ -1303,15 +1334,15 @@ impl SpriteBatch {
     /// `page` must NEVER participate: atlas page is a packing accident,
     /// and sorting on it reorders same-z sprites (bandit guns under
     /// bodies, bullet layers misaligned, camp floors over the vortex).
-    fn sorted_instances(&self) -> (Vec<BatchInstance>, u32, u32) {
-        let mut v: Vec<(usize, BatchInstance)> =
-            self.instances.iter().copied().enumerate().collect();
-        v.sort_by(|(ia, a), (ib, b)| {
+    fn sort_instances(v: &mut [BatchInstance]) {
+        v.sort_by(|a, b| {
             Self::blend_group(a.flags)
                 .cmp(&Self::blend_group(b.flags))
-                .then_with(|| a.z.total_cmp(&b.z).then_with(|| ia.cmp(ib)))
+                .then_with(|| a.z.total_cmp(&b.z))
         });
-        let v: Vec<BatchInstance> = v.into_iter().map(|(_, inst)| inst).collect();
+    }
+
+    fn blend_ranges(v: &[BatchInstance]) -> (u32, u32) {
         let alpha = v
             .iter()
             .take_while(|i| Self::blend_group(i.flags) == 0)
@@ -1321,6 +1352,14 @@ impl SpriteBatch {
                 .iter()
                 .take_while(|i| Self::blend_group(i.flags) == 1)
                 .count() as u32;
+        (alpha, multiply_end)
+    }
+
+    #[cfg(test)]
+    fn sorted_instances(&self) -> (Vec<BatchInstance>, u32, u32) {
+        let mut v = self.instances.clone();
+        Self::sort_instances(&mut v);
+        let (alpha, multiply_end) = Self::blend_ranges(&v);
         (v, alpha, multiply_end)
     }
 
@@ -1336,17 +1375,20 @@ impl SpriteBatch {
         uploads: &[AtlasUpload],
     ) -> Vec<wgpu::CommandBuffer> {
         self.ensure_resources(device, queue, screen, resources);
-        let (sorted, alpha, multiply_end) = self.sorted_instances();
-        let total = sorted.len() as u32;
         let Some(all) = resources.get_mut::<BatchResources>() else {
             return Vec::new();
         };
         let Some(res) = all.batches.get_mut(self.id.as_str()) else {
             return Vec::new();
         };
+        res.sorted_scratch.clear();
+        res.sorted_scratch.extend_from_slice(&self.instances);
+        Self::sort_instances(&mut res.sorted_scratch);
+        let (alpha, multiply_end) = Self::blend_ranges(&res.sorted_scratch);
+        let total = res.sorted_scratch.len() as u32;
 
-        if sorted.len() > res.instance_cap {
-            let new_cap = sorted.len().next_power_of_two().max(64);
+        if res.sorted_scratch.len() > res.instance_cap {
+            let new_cap = res.sorted_scratch.len().next_power_of_two().max(64);
             res.instances = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("sprite_batch_instances"),
                 size: (new_cap * size_of::<BatchInstance>()) as u64,
@@ -1354,16 +1396,34 @@ impl SpriteBatch {
                 mapped_at_creation: false,
             });
             res.instance_cap = new_cap;
+            res.last_instances.clear();
         }
-        queue.write_buffer(
-            &res.camera,
-            0,
-            bytemuck::cast_slice(&[CameraUniform {
-                view_proj: self.camera,
-            }]),
-        );
-        if !sorted.is_empty() {
-            queue.write_buffer(&res.instances, 0, bytemuck::cast_slice(&sorted));
+        let camera_dirty = !res.camera_uploaded || res.last_camera != self.camera;
+        if camera_dirty {
+            queue.write_buffer(
+                &res.camera,
+                0,
+                bytemuck::cast_slice(&[CameraUniform {
+                    view_proj: self.camera,
+                }]),
+            );
+            res.last_camera = self.camera;
+            res.camera_uploaded = true;
+        }
+        let instances_dirty = bytemuck::cast_slice::<BatchInstance, u8>(&res.last_instances)
+            != bytemuck::cast_slice::<BatchInstance, u8>(&res.sorted_scratch);
+        res.stats_instances = res.sorted_scratch.len();
+        if instances_dirty {
+            if !res.sorted_scratch.is_empty() {
+                queue.write_buffer(&res.instances, 0, bytemuck::cast_slice(&res.sorted_scratch));
+            }
+            res.stats_uploaded_bytes =
+                (res.sorted_scratch.len() * size_of::<BatchInstance>()) as u64;
+            res.last_instances.clear();
+            res.last_instances.extend_from_slice(&res.sorted_scratch);
+        } else {
+            res.stats_skipped_uploads += 1;
+            res.stats_uploaded_bytes = 0;
         }
         let atlas = res.atlas.clone();
         // The atlas trails `desc.uploads_gen` until the generation's uploads

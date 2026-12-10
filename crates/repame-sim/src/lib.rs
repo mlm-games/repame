@@ -65,6 +65,8 @@ pub struct Sim {
     /// Caps catch-up after hitches. Excess wall time is dropped.
     /// Clamped to a minimum of `1` so the sim keeps moving.
     pub max_steps: u32,
+    last_step_ms: f32,
+    last_ticks: u32,
 }
 
 /// Sim time, advanced once per fixed step.
@@ -88,6 +90,8 @@ impl Sim {
             step,
             time_scale: 1.0,
             max_steps: 8,
+            last_step_ms: 0.0,
+            last_ticks: 0,
         }
     }
 
@@ -198,14 +202,27 @@ impl Sim {
         self.time_scale.is_finite() && self.time_scale <= 0.0
     }
 
+    pub fn last_step_ms(&self) -> f32 {
+        self.last_step_ms
+    }
+
+    pub fn last_ticks_run(&self) -> u32 {
+        self.last_ticks
+    }
+
     pub fn step_with(&mut self, dt: Duration, mut after_tick: impl FnMut(&mut World)) -> u32 {
+        let step_start = web_time::Instant::now();
         if self.step.is_zero() {
+            self.last_step_ms = 0.0;
+            self.last_ticks = 0;
             return 0;
         }
         if self.paused() {
             // Drop the wall-clock time rather than bank it, so resuming after a
             // long pause does not fire a burst of catch-up ticks.
             self.accumulator = Duration::ZERO;
+            self.last_step_ms = 0.0;
+            self.last_ticks = 0;
             return 0;
         }
         self.accumulator += dt;
@@ -225,6 +242,8 @@ impl Sim {
                 self.accumulator = Duration::ZERO;
             }
         }
+        self.last_step_ms = (web_time::Instant::now() - step_start).as_secs_f32() * 1000.0;
+        self.last_ticks = ran;
         ran
     }
 

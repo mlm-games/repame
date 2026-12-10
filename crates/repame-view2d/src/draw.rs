@@ -388,7 +388,7 @@ struct PrepKey {
     actor: usize,
     frame: u64,
     tint: [u64; 4],
-    view: [u32; 3],
+    view: [u64; 3],
 }
 
 struct MixHasher(u64);

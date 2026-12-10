@@ -422,7 +422,7 @@ fn actors_surface_key(
     any_dirty_images: bool,
     library_len: usize,
 ) -> u64 {
-    use std::hash::Hash;
+    use std::hash::{Hash, Hasher};
     let mut hash = MixHasher(0xcbf2_9ce4_8422_2325);
     mix_u64(&mut hash, entries.len() as u64);
     mix_u64(&mut hash, u64::from(any_dirty_images));
@@ -442,7 +442,7 @@ fn actors_surface_key(
     mix_u64(&mut hash, camera.units_per_pixel.to_bits() as u64);
     mix_u64(&mut hash, camera.zoom.to_bits() as u64);
     mix_u64(&mut hash, camera.roll.to_bits() as u64);
-    std::mem::discriminant(camera.fit).hash(&mut hash);
+    std::mem::discriminant(&camera.fit).hash(&mut hash);
     if let Some(atlas) = atlas {
         mix_u64(&mut hash, atlas.batch_id.len() as u64);
         for byte in atlas.batch_id.bytes() {
@@ -451,7 +451,7 @@ fn actors_surface_key(
         mix_u64(&mut hash, u64::from(atlas.desc.layer_size));
         mix_u64(&mut hash, u64::from(atlas.desc.layers));
         mix_u64(&mut hash, atlas.desc.uploads_gen);
-        std::mem::discriminant(atlas.desc.filter).hash(&mut hash);
+        std::mem::discriminant(&atlas.desc.filter).hash(&mut hash);
         mix_u64(&mut hash, atlas.uploads.len() as u64);
         for upload in atlas.uploads.iter() {
             mix_u64(&mut hash, u64::from(upload.page));
@@ -508,7 +508,7 @@ fn actors_surface_key(
                 }
             }
         }
-        std::mem::discriminant(draw.blend).hash(&mut hash);
+        std::mem::discriminant(&draw.blend).hash(&mut hash);
         mix_u64(&mut hash, f64::from(draw.z).to_bits());
     }
     hash.finish()

@@ -695,6 +695,7 @@ struct BatchEntry {
     stats_instances: usize,
     stats_uploaded_bytes: u64,
     stats_skipped_uploads: u64,
+    stats_prepare_ms: f32,
     static_instances: wgpu::Buffer,
     static_cap: usize,
     static_last: Vec<BatchInstance>,
@@ -708,6 +709,7 @@ pub struct BatchStats {
     pub instances: usize,
     pub uploaded_bytes: u64,
     pub skipped_uploads: u64,
+    pub prepare_ms: f32,
 }
 
 pub fn batch_stats(resources: &CallbackResources, id: &str) -> Option<BatchStats> {
@@ -717,6 +719,7 @@ pub fn batch_stats(resources: &CallbackResources, id: &str) -> Option<BatchStats
         instances: entry.stats_instances,
         uploaded_bytes: entry.stats_uploaded_bytes,
         skipped_uploads: entry.stats_skipped_uploads,
+        prepare_ms: entry.stats_prepare_ms,
     })
 }
 
@@ -1310,6 +1313,7 @@ impl SpriteBatch {
             stats_instances: 0,
             stats_uploaded_bytes: 0,
             stats_skipped_uploads: 0,
+            stats_prepare_ms: 0.0,
             static_instances,
             static_cap: self.static_instances.len().max(1),
             static_last: Vec::new(),
@@ -1492,6 +1496,7 @@ impl SpriteBatch {
         uploads: &[AtlasUpload],
     ) -> Vec<wgpu::CommandBuffer> {
         self.ensure_resources(device, queue, screen, resources);
+        let prepare_start = web_time::Instant::now();
         let Some(all) = resources.get_mut::<BatchResources>() else {
             return Vec::new();
         };
@@ -1587,6 +1592,8 @@ impl SpriteBatch {
             .unwrap_or(true);
         if atlas_behind && uploads.is_empty() {
             self.report_atlas_starved(&atlas);
+            res.stats_prepare_ms =
+                (web_time::Instant::now() - prepare_start).as_secs_f32() * 1000.0;
             self.finish_prepare(alpha, multiply_end, total, resources);
             return Vec::new();
         }
@@ -1643,6 +1650,7 @@ impl SpriteBatch {
         {
             *generation = Some(self.desc.uploads_gen);
         }
+        res.stats_prepare_ms = (web_time::Instant::now() - prepare_start).as_secs_f32() * 1000.0;
         self.finish_prepare(alpha, multiply_end, total, resources);
         Vec::new()
     }

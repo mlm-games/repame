@@ -22,6 +22,7 @@ repose-ui.workspace = true
 repose-render-wgpu.workspace = true
 anyhow.workspace = true
 log.workspace = true
+web-time.workspace = true
 
 [dev-dependencies]
 renamite-animation.workspace = true

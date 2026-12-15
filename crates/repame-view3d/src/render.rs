@@ -11125,6 +11125,7 @@ mod tests {
             required_limits: wgpu::Limits::default(),
             memory_hints: wgpu::MemoryHints::Performance,
             experimental_features: wgpu::ExperimentalFeatures::default(),
+            default_queue: wgpu::QueueDescriptor { label: None },
             trace: wgpu::Trace::Off,
         }))
         .ok()

@@ -47,7 +47,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Fmt check
-        run: cargo fmt --all -- --check
+        run: |
+          for m in crates/*/Cargo.toml; do
+            cargo fmt --manifest-path "$m" -- --check
+          done
 
       - name: Test
         run: cargo test --all-features

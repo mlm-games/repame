@@ -4374,7 +4374,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "renamite-animation"
-version = "0.3.21"
+version = "0.3.22"
 dependencies = [
  "glam 0.33.12",
  "renamite-geometry",
@@ -4383,7 +4383,7 @@ dependencies = [
 
 [[package]]
 name = "renamite-behavior-common"
-version = "0.3.21"
+version = "0.3.22"
 dependencies = [
  "glam 0.33.12",
  "kurbo",
@@ -4399,7 +4399,7 @@ dependencies = [
 
 [[package]]
 name = "renamite-geometry"
-version = "0.3.21"
+version = "0.3.22"
 dependencies = [
  "glam 0.33.12",
  "kurbo",
@@ -4410,7 +4410,7 @@ dependencies = [
 
 [[package]]
 name = "renamite-history"
-version = "0.3.21"
+version = "0.3.22"
 dependencies = [
  "glam 0.33.12",
  "renamite-animation",
@@ -4425,7 +4425,7 @@ dependencies = [
 
 [[package]]
 name = "renamite-io-ren"
-version = "0.3.21"
+version = "0.3.22"
 dependencies = [
  "glam 0.33.12",
  "postcard",
@@ -4441,7 +4441,7 @@ dependencies = [
 
 [[package]]
 name = "renamite-machine"
-version = "0.3.21"
+version = "0.3.22"
 dependencies = [
  "glam 0.33.12",
  "renamite-animation",
@@ -4454,7 +4454,7 @@ dependencies = [
 
 [[package]]
 name = "renamite-model"
-version = "0.3.21"
+version = "0.3.22"
 dependencies = [
  "glam 0.33.12",
  "kurbo",
@@ -4469,7 +4469,7 @@ dependencies = [
 
 [[package]]
 name = "renamite-player"
-version = "0.3.21"
+version = "0.3.22"
 dependencies = [
  "glam 0.33.12",
  "kurbo",
@@ -4483,7 +4483,7 @@ dependencies = [
 
 [[package]]
 name = "renamite-player-ui"
-version = "0.3.21"
+version = "0.3.22"
 dependencies = [
  "glam 0.33.12",
  "renamite-behavior-common",
@@ -4496,7 +4496,7 @@ dependencies = [
 
 [[package]]
 name = "renamite-render-bridge"
-version = "0.3.21"
+version = "0.3.22"
 dependencies = [
  "glam 0.33.12",
  "kurbo",
@@ -4513,7 +4513,7 @@ dependencies = [
 
 [[package]]
 name = "renamite-text"
-version = "0.3.21"
+version = "0.3.22"
 dependencies = [
  "kurbo",
  "repose-text",
@@ -4529,7 +4529,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "repame-anim"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "bevy_ecs",
  "repame-atlas",
@@ -4540,11 +4540,11 @@ dependencies = [
 
 [[package]]
 name = "repame-atlas"
-version = "0.3.49"
+version = "0.3.50"
 
 [[package]]
 name = "repame-audio"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "anyhow",
  "cpal",
@@ -4559,7 +4559,7 @@ dependencies = [
 
 [[package]]
 name = "repame-content"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "bevy_ecs",
  "flate2",
@@ -4574,7 +4574,7 @@ dependencies = [
 
 [[package]]
 name = "repame-fx"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "bevy_ecs",
  "getrandom 0.4.3",
@@ -4591,7 +4591,7 @@ dependencies = [
 
 [[package]]
 name = "repame-ik"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "glam 0.33.12",
  "repame-view3d",
@@ -4599,7 +4599,7 @@ dependencies = [
 
 [[package]]
 name = "repame-input"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "bevy_ecs",
  "glam 0.33.12",
@@ -4610,7 +4610,7 @@ dependencies = [
 
 [[package]]
 name = "repame-l10n"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "ron",
  "serde",
@@ -4618,7 +4618,7 @@ dependencies = [
 
 [[package]]
 name = "repame-nav"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "glam 0.33.12",
  "repame-physics",
@@ -4626,7 +4626,7 @@ dependencies = [
 
 [[package]]
 name = "repame-net"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "bevy_ecs",
  "repame-sim",
@@ -4634,7 +4634,7 @@ dependencies = [
 
 [[package]]
 name = "repame-physics"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "bevy_ecs",
  "glam 0.33.12",
@@ -4644,7 +4644,7 @@ dependencies = [
 
 [[package]]
 name = "repame-rapier2d"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "bevy_ecs",
  "glam 0.33.12",
@@ -4655,7 +4655,7 @@ dependencies = [
 
 [[package]]
 name = "repame-rapier3d"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "bevy_ecs",
  "glam 0.33.12",
@@ -4666,7 +4666,7 @@ dependencies = [
 
 [[package]]
 name = "repame-reflect"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "bevy_ecs",
  "log",
@@ -4677,7 +4677,7 @@ dependencies = [
 
 [[package]]
 name = "repame-save"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "game-utils",
  "repame-input",
@@ -4689,7 +4689,7 @@ dependencies = [
 
 [[package]]
 name = "repame-shell"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "anyhow",
  "cpal",
@@ -4718,7 +4718,7 @@ dependencies = [
 
 [[package]]
 name = "repame-sim"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "bevy_ecs",
  "glam 0.33.12",
@@ -4729,7 +4729,7 @@ dependencies = [
 
 [[package]]
 name = "repame-ui"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "glam 0.33.12",
  "repame-input",
@@ -4740,7 +4740,7 @@ dependencies = [
 
 [[package]]
 name = "repame-view2d"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4764,7 +4764,7 @@ dependencies = [
 
 [[package]]
 name = "repame-view3d"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "bytemuck",
  "glam 0.33.12",
@@ -4783,7 +4783,7 @@ dependencies = [
 
 [[package]]
 name = "repame-xr"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "glam 0.33.12",
  "js-sys",

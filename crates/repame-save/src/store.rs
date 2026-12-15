@@ -20,6 +20,12 @@ use crate::error::SaveError;
 use crate::identity::AppId;
 use crate::migration::MigrationChain;
 
+#[derive(serde::Deserialize)]
+#[serde(rename = "Wire")]
+struct Stamp {
+    schema: u32,
+}
+
 /// What one load found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Loaded<T> {
@@ -152,6 +158,32 @@ impl<S: Storage> SaveFile<S> {
         self.store.delete();
     }
 
+    fn read_compatible(&self, path: &Path) -> Result<Option<Vec<u8>>, SaveError> {
+        let bytes = self
+            .storage()
+            .read(path)
+            .map_err(|_| SaveError::Unreadable {
+                path: path.to_owned(),
+            })?;
+        if let Some(bytes) = &bytes
+            && let Ok(stamp) = ron::de::from_bytes::<Stamp>(bytes)
+            && stamp.schema > self.schema
+        {
+            return Err(SaveError::ForwardVersion {
+                path: path.to_owned(),
+                found: stamp.schema,
+                current: self.schema,
+            });
+        }
+        Ok(bytes)
+    }
+
+    fn check_recovery_files(&self) -> Result<(), SaveError> {
+        self.read_compatible(&self.dir().join(format!("temp_{}", self.file())))?;
+        self.read_compatible(&self.dir().join(format!("{}.bak", self.file())))?;
+        Ok(())
+    }
+
     /// Load and migrate the document, with the store's verdict.
     ///
     /// `Ok(None)` means no file yet. A corrupt file that no backup can replace
@@ -159,6 +191,13 @@ impl<S: Storage> SaveFile<S> {
     /// [`SaveError::Unreadable`]: neither is an empty save.
     pub fn load_with_status(&self) -> Result<Loaded<SaveDoc>, SaveError> {
         let path = self.path();
+        if let Some(bytes) = self.read_compatible(&path)?
+            && let Ok(text) = std::str::from_utf8(&bytes)
+            && let Ok(doc) = SaveDoc::parse(text)
+        {
+            return self.migrated(doc, LoadStatus::Ok, None);
+        }
+        self.check_recovery_files()?;
         let result = self.store.load(&SaveDoc::is_document, &[]);
         let Some(bytes) = result.data else {
             return match result.status {
@@ -176,15 +215,22 @@ impl<S: Storage> SaveFile<S> {
             // store's validator was replaced; either way it is not a document.
             return Err(SaveError::Corrupt { path });
         };
-        let mut doc = SaveDoc::parse(text).map_err(|e| SaveError::from((path.clone(), e)))?;
-        // `migrate` is also the forward-version refusal: a file stamped newer
-        // than this binary is never partially parsed.
+        let doc = SaveDoc::parse(text).map_err(|e| SaveError::from((path, e)))?;
+        self.migrated(doc, result.status, result.recovered_from)
+    }
+
+    fn migrated(
+        &self,
+        mut doc: SaveDoc,
+        status: LoadStatus,
+        recovered_from: Option<PathBuf>,
+    ) -> Result<Loaded<SaveDoc>, SaveError> {
         doc.migrate(&self.migrations, self.schema)
-            .map_err(|e| SaveError::from((path.clone(), e)))?;
+            .map_err(|e| SaveError::from((self.path(), e)))?;
         Ok(Loaded {
             data: Some(doc),
-            status: result.status,
-            recovered_from: result.recovered_from,
+            status,
+            recovered_from,
         })
     }
 
@@ -226,8 +272,20 @@ impl<S: Storage> SaveFile<S> {
         &self,
         payload: &mut T,
     ) -> Result<(), SaveError> {
+        let version = payload.version();
+        if version > self.schema {
+            return Err(SaveError::ForwardVersion {
+                path: self.path(),
+                found: version,
+                current: self.schema,
+            });
+        }
         payload.set_version(self.schema);
-        self.save(&*payload)
+        if let Err(error) = self.save(&*payload) {
+            payload.set_version(version);
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Load a payload that stamps its own version field, running its `migrate`
@@ -272,6 +330,8 @@ impl<S: Storage> SaveFile<S> {
                 current: self.schema,
             });
         }
+        self.read_compatible(&path)?;
+        self.check_recovery_files()?;
         let text = doc
             .to_text()
             .map_err(|e| SaveError::from((path.clone(), e)))?;
@@ -417,6 +477,58 @@ mod tests {
         );
         assert!(!file.exists(), "nothing was written");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn autosave_cannot_replace_a_newer_save_or_its_recovery_files() {
+        for name in ["save.ron", "temp_save.ron", "save.ron.bak"] {
+            let storage = game_utils::storage::MemoryStorage::new();
+            let file = SaveFile::in_dir_with_storage("slot", "save.ron", 2, storage);
+            let path = file.dir().join(name);
+            let newer = SaveDoc::new(3, &data()).unwrap().to_text().unwrap();
+            file.storage().write(&path, newer.as_bytes()).unwrap();
+            assert!(matches!(
+                file.load_doc(),
+                Err(SaveError::ForwardVersion {
+                    found: 3,
+                    current: 2,
+                    ..
+                })
+            ));
+            assert!(matches!(
+                file.save(&SaveData::default()),
+                Err(SaveError::ForwardVersion {
+                    found: 3,
+                    current: 2,
+                    ..
+                })
+            ));
+            assert_eq!(
+                file.storage().read(&path).unwrap(),
+                Some(newer.into_bytes())
+            );
+            assert_eq!(file.storage().read_dir(file.dir()).unwrap(), vec![path]);
+        }
+    }
+
+    #[test]
+    fn a_newer_envelope_shape_is_not_quarantined_as_corruption() {
+        let storage = game_utils::storage::MemoryStorage::new();
+        let file = SaveFile::in_dir_with_storage("slot", "save.ron", 1, storage);
+        let bytes = b"(schema: 2, body: (score: 17))";
+        file.storage().write(&file.path(), bytes).unwrap();
+        assert!(matches!(
+            file.load_doc(),
+            Err(SaveError::ForwardVersion { found: 2, .. })
+        ));
+        assert!(matches!(
+            file.save(&data()),
+            Err(SaveError::ForwardVersion { found: 2, .. })
+        ));
+        assert_eq!(
+            file.storage().read(&file.path()).unwrap(),
+            Some(bytes.to_vec())
+        );
     }
 
     #[test]

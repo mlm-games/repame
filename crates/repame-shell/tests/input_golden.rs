@@ -24,8 +24,8 @@ use repame_shell::{
     MotionPoller, PadBridge, RUMBLE_REFRESH, RUMBLE_UPLOAD_MS, RumbleBridge, Staging,
 };
 use repose_core::input::{
-    GamepadButton, GamepadEvent, GamepadId, Key, Modifiers, PhysicalKey, PointerButton,
-    SensorSample,
+    GamepadAxis, GamepadButton, GamepadEvent, GamepadId, Key, Modifiers, PhysicalKey,
+    PointerButton, SensorSample,
 };
 use repose_core::runtime::Scheduler;
 use repose_core::shortcuts::KeyChord;
@@ -164,6 +164,72 @@ fn missed_mouse_release_drops_level() {
 
     staging.feed_polled(&focused_scheduler());
     assert!(!staging.lmb_held, "missed button-up must drop LMB");
+}
+
+#[test]
+fn middle_button_taps_and_repaired_releases_reach_the_action_map_once() {
+    let mut staging = Staging::default();
+    let mut map = ActionMap::new();
+    map.bind("pan", Binding::Mouse(PointerButton::Tertiary));
+    let mut state = ActionState::new(map);
+    staging.pick_down(PointerButton::Tertiary);
+    assert!(!staging.rmb_held && !staging.take_rmb_down());
+    let mut sched = focused_scheduler();
+    sched.mouse_middle = true;
+    staging.feed_polled(&sched);
+    for (button, down) in staging.take_mouse_edges() {
+        state.mouse(button, down);
+    }
+    assert!(state.pressed(&"pan"));
+    state.end_tick();
+
+    sched.mouse_middle = false;
+    staging.feed_polled(&sched);
+    staging.pick_up(PointerButton::Tertiary);
+    staging.feed_polled(&sched);
+    let edges = staging.take_mouse_edges();
+    assert_eq!(edges, [(PointerButton::Tertiary, false)]);
+    for (button, down) in edges {
+        state.mouse(button, down);
+    }
+    assert!(state.just_released(&"pan"));
+    assert!(!state.pressed(&"pan"));
+
+    staging.pick_down(PointerButton::Tertiary);
+    staging.pick_up(PointerButton::Tertiary);
+    staging.feed_polled(&sched);
+    assert_eq!(
+        staging.take_mouse_edges(),
+        [
+            (PointerButton::Tertiary, true),
+            (PointerButton::Tertiary, false)
+        ]
+    );
+}
+
+#[test]
+fn partial_touch_loss_releases_both_sampled_and_unsampled_contacts_once() {
+    let mut staging = Staging::default();
+    let mut sched = focused_scheduler();
+    sched.touch_points = vec![(7, 20.0, 30.0), (2, 10.0, 10.0)];
+    staging.feed_polled(&sched);
+    staging.touch_contacts();
+    staging.touch_down(4, Vec2::ZERO);
+    sched.touch_points = vec![(2, 40.0, 50.0)];
+    staging.feed_polled(&sched);
+    staging.touch_up(7);
+    staging.feed_polled(&sched);
+    assert_eq!(staging.take_touch_released(), [4, 7]);
+    let remaining = staging.touch_contacts();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, 2);
+    assert!(!remaining[0].just_pressed);
+    sched.touch_points.push((7, 35.0, 45.0));
+    staging.feed_polled(&sched);
+    let contacts = staging.touch_contacts();
+    assert_eq!(contacts[1].id, 7);
+    assert!(contacts[1].just_pressed);
+    assert_eq!(contacts[1].start, Vec2::new(35.0, 45.0));
 }
 
 #[test]
@@ -352,6 +418,57 @@ fn replace_map_swaps_live_evaluation() {
     state.key(&chord_e, true);
     assert!(state.pressed(&"jump"));
     assert!(state.just_pressed(&"jump"));
+}
+
+#[test]
+fn remapping_held_sources_rebuilds_levels_without_fabricating_edges() {
+    let key = PhysicalKey::KeyW;
+    let axis = GamepadAxis::LeftStickY;
+    let mut first = ActionMap::new();
+    first.bind("forward", Binding::Physical(key));
+    first.bind("menu", Binding::Pad(GamepadButton::Start));
+    let mut state = ActionState::new(first);
+    state.physical(key, true);
+    state.axis(axis, -0.8);
+    state.pad(GamepadButton::Start, true);
+    let mut second = ActionMap::new();
+    second.bind("forward", Binding::Physical(PhysicalKey::KeyE));
+    second.bind("jump", Binding::Physical(key));
+    second.bind(
+        "jump",
+        Binding::Axis {
+            axis,
+            threshold: -0.5,
+        },
+    );
+    second.bind("menu", Binding::Pad(GamepadButton::Start));
+    state.replace_map(second);
+    assert!(!state.pressed(&"forward") && !state.just_pressed(&"forward"));
+    assert!(state.pressed(&"jump") && !state.just_pressed(&"jump"));
+    assert!(state.just_pressed(&"menu"));
+    state.physical(key, false);
+    assert!(state.pressed(&"jump") && !state.just_released(&"jump"));
+    state.axis(axis, 0.0);
+    assert!(state.just_released(&"jump"));
+}
+
+#[test]
+fn releasing_modifiers_before_the_key_does_not_latch_a_chord() {
+    let shifted = KeyChord::new(
+        Key::Space,
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    let mut map = ActionMap::new();
+    map.bind("jump", Binding::Key(shifted.clone()));
+    let mut state = ActionState::new(map);
+    state.key(&shifted, true);
+    state.key(&KeyChord::new(Key::Space, Modifiers::default()), false);
+    assert!(!state.pressed(&"jump") && state.just_released(&"jump"));
+    state.consume_all();
+    assert!(!state.just_pressed(&"jump") && !state.just_released(&"jump"));
 }
 
 #[test]

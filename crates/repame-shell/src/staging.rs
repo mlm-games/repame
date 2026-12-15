@@ -18,6 +18,7 @@ pub struct Staging {
     pub mouse_edges: Vec<(PointerButton, bool)>,
     pub lmb_held: bool,
     pub rmb_held: bool,
+    pub mmb_held: bool,
     pub rmb_down_edge: bool,
     pub capture_pending_physical: Option<PhysicalKey>,
     pub capture_pending_key: Option<Key>,
@@ -108,6 +109,7 @@ impl Staging {
             self.capture_pending_mouse = None;
             self.lmb_held = false;
             self.rmb_held = false;
+            self.mmb_held = false;
             self.aim = AimTracker::default();
             self.clicks.clear();
             self.mouse_edges.clear();
@@ -130,63 +132,62 @@ impl Staging {
         // missed releases drop without synthesizing press edges.
         self.held.retain(|key| sched.held_keys.contains(key));
         if !sched.mouse_primary {
-            self.lmb_held = false;
+            self.pick_up(PointerButton::Primary);
         }
         if !sched.mouse_secondary {
-            self.rmb_held = false;
+            self.pick_up(PointerButton::Secondary);
         }
         if !sched.mouse_middle {
-            self.mouse_edges
-                .retain(|(button, _)| *button != PointerButton::Tertiary);
+            self.pick_up(PointerButton::Tertiary);
         }
-        // The platform publishes the live contact
-        // table (`sched.touch_points`, physical px) every event, and
-        // `feed_polled` runs once per frame before the sampler.
-        if sched.touch_points.is_empty() {
-            if !self.touch_active.is_empty() {
-                self.touch_released
-                    .extend(self.touch_active.keys().copied());
-                self.touch_active.clear();
-                self.touch_new.clear();
+        let repaired = self.touch_released.len();
+        self.touch_active.retain(|id, _| {
+            if sched.touch_points.iter().any(|(live, _, _)| live == id) {
+                return true;
             }
-        } else {
-            let d = repose_core::locals::effective_density_scale().max(1e-6);
-            let live: std::collections::HashSet<u64> =
-                sched.touch_points.iter().map(|(id, _, _)| *id).collect();
-            self.touch_active
-                .retain(|id, _| live.contains(id) || self.touch_new.contains(id));
-            for (id, x, y) in sched.touch_points.iter() {
-                let p = Vec2::new(*x, *y) / d;
-                if let Some(contact) = self.touch_active.get_mut(id) {
-                    contact.1 = p;
-                } else {
-                    self.touch_active.insert(*id, (p, p));
-                    self.touch_new.insert(*id);
-                }
+            self.touch_new.remove(id);
+            self.touch_released.push(*id);
+            false
+        });
+        self.touch_released[repaired..].sort_unstable();
+        let d = repose_core::locals::effective_density_scale().max(1e-6);
+        for &(id, x, y) in &sched.touch_points {
+            let p = Vec2::new(x, y) / d;
+            if let Some(contact) = self.touch_active.get_mut(&id) {
+                contact.1 = p;
+            } else {
+                self.touch_down(id, p);
             }
+        }
+    }
+
+    fn mouse_level(&mut self, button: PointerButton) -> &mut bool {
+        match button {
+            PointerButton::Primary => &mut self.lmb_held,
+            PointerButton::Secondary => &mut self.rmb_held,
+            PointerButton::Tertiary => &mut self.mmb_held,
         }
     }
 
     pub fn pick_down(&mut self, button: PointerButton) {
         if self.capture_armed {
-            self.capture_pending_mouse = Some(button == PointerButton::Primary);
+            if button != PointerButton::Tertiary {
+                self.capture_pending_mouse = Some(button == PointerButton::Primary);
+            }
+            return;
+        }
+        if std::mem::replace(self.mouse_level(button), true) {
             return;
         }
         self.mouse_edges.push((button, true));
-        if button == PointerButton::Primary {
-            self.lmb_held = true;
-        } else {
+        if button == PointerButton::Secondary {
             self.rmb_down_edge = true;
-            self.rmb_held = true;
         }
     }
 
     pub fn pick_up(&mut self, button: PointerButton) {
-        self.mouse_edges.push((button, false));
-        if button == PointerButton::Primary {
-            self.lmb_held = false;
-        } else {
-            self.rmb_held = false;
+        if std::mem::take(self.mouse_level(button)) {
+            self.mouse_edges.push((button, false));
         }
     }
 
@@ -263,7 +264,8 @@ impl Staging {
     /// Non-destructive snapshot: `just_pressed` survives until `touch_contacts()`
     /// or `take_touch_new()` explicitly consumes it.
     pub fn touch_contacts_snapshot(&self) -> Vec<TouchContact> {
-        self.touch_active
+        let mut contacts: Vec<_> = self
+            .touch_active
             .iter()
             .map(|(id, (start, pos))| TouchContact {
                 id: *id,
@@ -271,7 +273,9 @@ impl Staging {
                 pos: *pos,
                 just_pressed: self.touch_new.contains(id),
             })
-            .collect()
+            .collect();
+        contacts.sort_unstable_by_key(|contact| contact.id);
+        contacts
     }
 
     pub fn take_touch_released(&mut self) -> Vec<u64> {

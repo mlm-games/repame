@@ -3080,6 +3080,7 @@ impl ParticleGpu {
             format: wgpu::TextureFormat::R32Uint,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let dummy_voxels_view = dummy_voxels.create_view(&wgpu::TextureViewDescriptor::default());
         let voxels = device.create_texture(&wgpu::TextureDescriptor {
@@ -3095,6 +3096,7 @@ impl ParticleGpu {
             format: wgpu::TextureFormat::R32Uint,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let voxels_view = voxels.create_view(&wgpu::TextureViewDescriptor::default());
         Self {
@@ -4734,6 +4736,7 @@ impl SceneBatch {
                         format: wgpu::TextureFormat::R32Uint,
                         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     });
                     gpu.voxels_view = gpu
                         .voxels
@@ -5023,6 +5026,7 @@ impl SceneBatch {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 let view = cube.create_view(&wgpu::TextureViewDescriptor {
                     dimension: Some(wgpu::TextureViewDimension::Cube),
@@ -5037,6 +5041,7 @@ impl SceneBatch {
                     format: wgpu::TextureFormat::Depth24PlusStencil8,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 let cam_binds = (0..6)
                     .map(|_| {
@@ -5179,6 +5184,7 @@ impl SceneBatch {
                     | wgpu::TextureUsages::COPY_SRC
                     | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let depth = device.create_texture(&wgpu::TextureDescriptor {
@@ -5190,6 +5196,7 @@ impl SceneBatch {
                 format: wgpu::TextureFormat::Depth24PlusStencil8,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
             let aux = if spec.kind == super::pass::PassKind::Gbuffer {
@@ -5208,6 +5215,7 @@ impl SceneBatch {
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                             | wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     });
                     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                     (texture, view)
@@ -6291,6 +6299,7 @@ impl SceneBatch {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let dummy_view = dummy_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut pipelines = HashMap::new();
@@ -7245,6 +7254,7 @@ impl SceneBatch {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let tex_view = texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -7405,6 +7415,7 @@ impl SceneBatch {
             format: wgpu::TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let shadow_view = shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -7436,6 +7447,7 @@ impl SceneBatch {
             format: wgpu::TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let cascade_view = cascade_tex.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -7455,6 +7467,7 @@ impl SceneBatch {
             format: wgpu::TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let point_view = point_tex.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::Cube),
@@ -7573,6 +7586,7 @@ impl SceneBatch {
                 format: screen.target_format,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             probe_dummy_views.push(dummy.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::Cube),

@@ -893,6 +893,7 @@ fn create_identity_lightmap(
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
@@ -993,6 +994,7 @@ fn create_atlas(device: &wgpu::Device, key: AtlasKey, layout: &AtlasLayout) -> A
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let (dimension, _) = atlas_shape(descriptor.layers);
     let view = texture.create_view(&wgpu::TextureViewDescriptor {

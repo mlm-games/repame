@@ -16,7 +16,7 @@
 //! Camera [`roll`](crate::Camera2d::roll) is not supported: renamite
 //! composes a view as scale plus offset, so a rotation has nowhere to enter.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1055,36 +1055,146 @@ struct PickState {
     sink: Rc<dyn Fn(PickEvent)>,
     camera: Camera2d,
     world_size: [f32; 2],
-    canvas_dp: Rc<RefCell<[f32; 2]>>,
-    press: HashMap<u64, [f32; 2]>,
+    surface: Cell<PickSurface>,
+    presses: RefCell<Vec<PickPress>>,
+}
+
+#[derive(Clone, Copy)]
+struct PickSurface {
+    canvas_dp: [f32; 2],
+    density: f32,
+}
+
+struct PickPress {
+    kind: PointerKind,
+    id: u64,
+    button: PointerButton,
+    origin: Option<[f32; 2]>,
 }
 
 impl PickState {
-    fn project(&self, position: repose_core::Vec2) -> ([f32; 2], glam::Vec2) {
-        let density = effective_density_scale().max(1e-6);
-        let dp = [position.x as f32 / density, position.y as f32 / density];
-        let canvas = *self.canvas_dp.borrow();
-        if std::env::var("NT_PICK_TRACE").is_ok() {
-            eprintln!(
-                "nt-actors: canvas_dp={canvas:?} world_size={:?}",
-                self.world_size
-            );
-        }
-        let fit = effective_fit(canvas, self.world_size, &self.camera);
+    fn resize(&self, rect: Rect, density: f32) {
+        self.surface.set(PickSurface {
+            canvas_dp: [rect.w / density, rect.h / density],
+            density,
+        });
+    }
+
+    fn project(&self, event: &PointerEvent) -> ([f32; 2], glam::Vec2) {
+        let PickSurface { canvas_dp, density } = self.surface.get();
+        let dp = [event.position.x / density, event.position.y / density];
+        let fit = effective_fit(canvas_dp, self.world_size, &self.camera);
         let world = dp_to_world(dp, self.world_size, self.camera.effective_center(), fit);
-        // `PickEvent.screen` is window-PHYSICAL px, not dp, so consumers
-        // convert once. Callers must pass `window_position`: Repose rewrites
-        // `event.position` to be hit-region-local (`repose-app` runtime), and
-        // a pick surface nested in an offset container would otherwise shift
-        // every pick by that origin.
         (
-            [position.x as f32, position.y as f32],
-            glam::Vec2::new(world[0], world[1]),
+            [event.window_position.x, event.window_position.y],
+            glam::Vec2::from_array(world),
         )
     }
 
-    fn is_contact(&self, event: &PointerEvent) -> bool {
-        matches!(event.kind, PointerKind::Touch | PointerKind::Pen)
+    fn pointer(&self, event: PointerEvent) {
+        let (screen, world) = self.project(&event);
+        let id = event.id.0;
+        let kind = event.kind;
+        let contact = kind != PointerKind::Mouse;
+        let matches_pointer = |p: &PickPress| p.kind == kind && p.id == id;
+        let density = self.surface.get().density;
+        let within_slop = |origin| click_within_slop_dp(origin, screen, density);
+        match event.event {
+            PointerEventKind::Down(button) => {
+                let mut presses = self.presses.borrow_mut();
+                if presses
+                    .iter()
+                    .any(|p| matches_pointer(p) && p.button == button)
+                {
+                    return;
+                }
+                let new_contact = contact && !presses.iter().any(matches_pointer);
+                presses.push(PickPress {
+                    kind,
+                    id,
+                    button,
+                    origin: Some(screen),
+                });
+                drop(presses);
+                (self.sink)(PickEvent::Press {
+                    world,
+                    screen,
+                    button,
+                });
+                if new_contact {
+                    (self.sink)(PickEvent::TouchDown { id, screen });
+                }
+            }
+            PointerEventKind::Move => {
+                for press in self
+                    .presses
+                    .borrow_mut()
+                    .iter_mut()
+                    .filter(|p| matches_pointer(p))
+                {
+                    press.origin = press.origin.filter(|&start| within_slop(start));
+                }
+                (self.sink)(PickEvent::Hover { world, screen });
+                if contact && self.presses.borrow().iter().any(matches_pointer) {
+                    (self.sink)(PickEvent::TouchMove { id, screen });
+                }
+            }
+            PointerEventKind::Up(button) => {
+                let mut presses = self.presses.borrow_mut();
+                let Some(index) = presses
+                    .iter()
+                    .position(|p| matches_pointer(p) && p.button == button)
+                else {
+                    return;
+                };
+                let press = presses.remove(index);
+                let last_contact = contact && !presses.iter().any(matches_pointer);
+                drop(presses);
+                (self.sink)(PickEvent::Release {
+                    world,
+                    screen,
+                    button,
+                });
+                if last_contact {
+                    (self.sink)(PickEvent::TouchUp { id });
+                }
+                if press.origin.is_some_and(within_slop) {
+                    (self.sink)(PickEvent::Click {
+                        world,
+                        screen,
+                        button,
+                    });
+                }
+            }
+            PointerEventKind::Leave if !contact => {
+                for press in self
+                    .presses
+                    .borrow_mut()
+                    .iter_mut()
+                    .filter(|p| matches_pointer(p))
+                {
+                    press.origin = None;
+                }
+            }
+            PointerEventKind::Cancel | PointerEventKind::Leave => {
+                let cancelled: Vec<_> = self
+                    .presses
+                    .borrow_mut()
+                    .extract_if(.., |p| matches_pointer(p))
+                    .collect();
+                for press in &cancelled {
+                    (self.sink)(PickEvent::Release {
+                        world,
+                        screen,
+                        button: press.button,
+                    });
+                }
+                if contact && !cancelled.is_empty() {
+                    (self.sink)(PickEvent::TouchUp { id });
+                }
+            }
+            PointerEventKind::Enter => {}
+        }
     }
 }
 
@@ -1117,101 +1227,36 @@ pub fn actors_view_mixed_with_events(
     atlas: Option<Rc<RasterAtlas>>,
     on_event: Rc<dyn Fn(PickEvent)>,
 ) -> View {
-    let surface: Rc<RefCell<[f32; 2]>> =
-        Rc::new(RefCell::new([canvas_dp[0].max(1.0), canvas_dp[1].max(1.0)]));
-    let state: Rc<RefCell<PickState>> = Rc::new(RefCell::new(PickState {
+    let state = Rc::new(PickState {
         sink: on_event,
         camera,
         world_size,
-        canvas_dp: surface.clone(),
-        press: HashMap::new(),
-    }));
+        surface: Cell::new(PickSurface {
+            canvas_dp: canvas_dp.map(|v| v.max(1.0)),
+            density: effective_density_scale(),
+        }),
+        presses: RefCell::default(),
+    });
 
     let surface_view = actors_view_mixed(library, draws, camera, world_size, ctx, atlas);
 
-    let down = state.clone();
-    let up = state.clone();
-    let move_state = state.clone();
-    let leave = state.clone();
-    let sized = surface.clone();
-    let sized_paint = sized.clone();
+    let handler = || {
+        let state = state.clone();
+        move |event| state.pointer(event)
+    };
+    let sized = state.clone();
     let modifier = Modifier::new()
         .fill_max_size()
-        // The painter is the only place the engine hands this node its laid
-        // out rect. `on_size_changed` alone left `canvas_dp` at its [1,1] value..
         .painter(
             move |_scene: &mut repose_core::Scene, rect: repose_core::Rect, _alpha: f32| {
-                let mut cell = sized_paint.borrow_mut();
-                if cell[0] < 1.0 || cell[1] < 1.0 {
-                    *cell = [rect.w.max(1.0), rect.h.max(1.0)];
-                }
+                sized.resize(rect, effective_density_scale());
             },
         )
-        .on_size_changed(move |size| {
-            *sized.borrow_mut() = [size.x.max(1.0), size.y.max(1.0)];
-        })
-        .on_pointer_down(move |event| {
-            let mut state = down.borrow_mut();
-            let (screen, world) = state.project(event.window_position);
-            let button = match event.event {
-                PointerEventKind::Down(button) => button,
-                _ => PointerButton::Primary,
-            };
-            state.press.insert(event.id.0, screen);
-            (state.sink)(PickEvent::Press {
-                world,
-                screen,
-                button,
-            });
-            if state.is_contact(&event) {
-                (state.sink)(PickEvent::TouchDown {
-                    id: event.id.0,
-                    screen,
-                });
-            }
-        })
-        .on_pointer_up(move |event| {
-            let mut state = up.borrow_mut();
-            let (screen, world) = state.project(event.window_position);
-            let button = match event.event {
-                PointerEventKind::Up(button) => button,
-                _ => PointerButton::Primary,
-            };
-            let origin = state.press.remove(&event.id.0);
-            let density = effective_density_scale().max(1e-6);
-            (state.sink)(PickEvent::Release {
-                world,
-                screen,
-                button,
-            });
-            if state.is_contact(&event) {
-                (state.sink)(PickEvent::TouchUp { id: event.id.0 });
-            }
-            if origin.is_some_and(|start| click_within_slop_dp(start, screen, density)) {
-                (state.sink)(PickEvent::Click {
-                    world,
-                    screen,
-                    button,
-                });
-            }
-        })
-        .on_pointer_move(move |event| {
-            let state = move_state.borrow();
-            let (screen, world) = state.project(event.window_position);
-            (state.sink)(PickEvent::Hover { world, screen });
-            if state.is_contact(&event) {
-                (state.sink)(PickEvent::TouchMove {
-                    id: event.id.0,
-                    screen,
-                });
-            }
-        })
-        .on_pointer_leave(move |event| {
-            let mut state = leave.borrow_mut();
-            if state.press.remove(&event.id.0).is_some() {
-                (state.sink)(PickEvent::TouchUp { id: event.id.0 });
-            }
-        });
+        .on_pointer_down(handler())
+        .on_pointer_up(handler())
+        .on_pointer_move(handler())
+        .on_pointer_leave(handler())
+        .on_pointer_cancel(handler());
 
     // Later children stack on top, so the transparent hit region sits above
     // the surface it reports picks for.
@@ -1592,31 +1637,81 @@ mod tests {
         );
     }
 
-    /// `PickState::project` returns window-physical px and unprojects the world
-    /// point from dp. Emitting dp made every consumer's own px->dp conversion a
-    /// second divide, landing clicks at half their position.
+    fn pointer(kind: PointerKind, event: PointerEventKind, x: f32) -> PointerEvent {
+        PointerEvent::new(
+            repose_core::input::PointerId(0),
+            kind,
+            event,
+            repose_core::Vec2 { x, y: 480.0 },
+            1.0,
+            Default::default(),
+        )
+    }
+
+    fn picks(sink: impl Fn(PickEvent) + 'static) -> PickState {
+        PickState {
+            sink: Rc::new(sink),
+            camera: Camera2d::default(),
+            world_size: [320.0, 240.0],
+            surface: Cell::new(PickSurface {
+                canvas_dp: [1.0, 1.0],
+                density: 1.0,
+            }),
+            presses: RefCell::default(),
+        }
+    }
+
     #[test]
     fn project_emits_physical_px_and_unprojects_from_dp() {
-        let canvas_dp = [800.0, 600.0];
-        let world_size = [320.0, 240.0];
-        let camera = Camera2d::default();
-        let density = effective_density_scale().max(1e-6);
-        let pick = PickState {
-            sink: Rc::new(|_| {}),
-            camera,
-            world_size,
-            canvas_dp: Rc::new(RefCell::new(canvas_dp)),
-            press: HashMap::new(),
-        };
-        let physical = repose_core::Vec2 { x: 640.0, y: 480.0 };
-        let (screen, world) = pick.project(physical);
-        assert_eq!(screen, [640.0, 480.0], "screen must stay physical px");
-        let dp = [640.0 / density, 480.0 / density];
-        let fit = effective_fit(canvas_dp, world_size, &camera);
-        let want = dp_to_world(dp, world_size, camera.effective_center(), fit);
-        assert!(
-            (world.x - want[0]).abs() < 1e-3 && (world.y - want[1]).abs() < 1e-3,
-            "world must unproject through the dp screen, got {world:?} want {want:?}"
+        let pick = picks(|_| {});
+        pick.resize(
+            Rect {
+                x: 200.0,
+                y: 100.0,
+                w: 1600.0,
+                h: 1200.0,
+            },
+            2.0,
         );
+        let mut event = pointer(PointerKind::Mouse, PointerEventKind::Move, 640.0);
+        event.position = repose_core::Vec2 { x: 440.0, y: 380.0 };
+        let (screen, world) = pick.project(&event);
+        assert_eq!(screen, [640.0, 480.0], "screen must stay physical px");
+        let want = pick
+            .camera
+            .dp_to_world_pt([800.0, 600.0], pick.world_size, [220.0, 190.0]);
+        assert!(world.distance(want) < 1e-3);
+    }
+
+    #[test]
+    fn cancellation_releases_only_matching_presses_and_dragging_back_does_not_click() {
+        use PointerButton::{Primary, Secondary};
+        use PointerEventKind::{Cancel, Down, Leave, Move, Up};
+        use PointerKind::{Mouse, Touch};
+
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let out = log.clone();
+        let pick = picks(move |event| match event {
+            PickEvent::TouchUp { .. } => out.borrow_mut().push("touch up"),
+            PickEvent::Release {
+                button: Primary, ..
+            } => out.borrow_mut().push("primary up"),
+            PickEvent::Release {
+                button: Secondary, ..
+            } => out.borrow_mut().push("secondary up"),
+            PickEvent::Click { .. } => out.borrow_mut().push("click"),
+            _ => {}
+        });
+        pick.pointer(pointer(Mouse, Down(Primary), 10.0));
+        pick.pointer(pointer(Touch, Down(Primary), 10.0));
+        pick.pointer(pointer(Mouse, Down(Secondary), 10.0));
+        pick.pointer(pointer(Mouse, Leave, 10.0));
+        pick.pointer(pointer(Mouse, Cancel, 10.0));
+        pick.pointer(pointer(Mouse, Up(Primary), 10.0));
+        assert_eq!(&*log.borrow(), &["primary up", "secondary up"]);
+        pick.pointer(pointer(Touch, Move, 60.0));
+        pick.pointer(pointer(Touch, Up(Primary), 10.0));
+        pick.pointer(pointer(Touch, Cancel, 10.0));
+        assert_eq!(&log.borrow()[2..], &["primary up", "touch up"]);
     }
 }

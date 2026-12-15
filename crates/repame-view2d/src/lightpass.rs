@@ -635,6 +635,7 @@ impl Light2dPass {
                     format: wgpu::TextureFormat::Rgba8UnormSrgb,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                 let bind = create_texture_bind(
@@ -813,6 +814,7 @@ impl Light2dPass {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let views: Vec<wgpu::TextureView> = (0..layers)
                 .map(|layer| {
@@ -951,6 +953,7 @@ fn create_entry(
         format: MASK_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let mask_view = mask_texture.create_view(&wgpu::TextureViewDescriptor::default());
     // A one-texel mask of zero is "no shadow at all": every light without
@@ -1162,6 +1165,7 @@ fn solid_view(
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {

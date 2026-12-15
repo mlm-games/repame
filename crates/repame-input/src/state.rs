@@ -45,18 +45,21 @@ impl<A: ActionLike> ActionState<A> {
     }
 
     pub fn replace_map(&mut self, map: ActionMap<A>) {
+        let unchanged = |a: &A| {
+            !map.bindings_for(a).is_empty()
+                && self.map.bindings_for(a) == map.bindings_for(a)
+                && self.map.live_in(a, &self.active_contexts)
+                    == map.live_in(a, &self.active_contexts)
+        };
+        self.just_pressed.retain(unchanged);
+        self.just_released.retain(unchanged);
         self.map = map;
-        let live: Vec<Binding> = self
+        self.pressed = self
             .map
             .actions()
-            .flat_map(|a| self.map.bindings_for(a).iter().cloned())
+            .filter(|a| self.action_down(a))
+            .cloned()
             .collect();
-        self.down_buttons.retain(|b| live.contains(b));
-        self.pressed
-            .retain(|a| !self.map.bindings_for(a).is_empty());
-        self.just_pressed
-            .retain(|a| !self.map.bindings_for(a).is_empty());
-        self.just_released.clear();
     }
 
     /// Edge rollover for tick end: edges clear, levels persist.
@@ -144,7 +147,19 @@ impl<A: ActionLike> ActionState<A> {
 
     /// Feed a keyboard chord press/release.
     pub fn key(&mut self, chord: &KeyChord, down: bool) {
-        self.fire_binding(&Binding::Key(chord.clone()), down);
+        if down {
+            self.fire_binding(&Binding::Key(chord.clone()), true);
+        } else {
+            let held: Vec<_> = self
+                .down_buttons
+                .iter()
+                .filter(|b| matches!(b, Binding::Key(k) if k.key == chord.key))
+                .cloned()
+                .collect();
+            for binding in held {
+                self.fire_binding(&binding, false);
+            }
+        }
     }
 
     /// Feed a physical key position press/release.
@@ -295,6 +310,8 @@ impl<A: ActionLike> ActionState<A> {
 
     pub fn consume_all(&mut self) {
         self.consumed.extend(self.pressed.iter().cloned());
+        self.consumed.extend(self.just_pressed.iter().cloned());
+        self.consumed.extend(self.just_released.iter().cloned());
     }
 
     /// Drive an action without hardware.

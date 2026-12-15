@@ -410,6 +410,7 @@ impl FullscreenPass {
                     format: wgpu::TextureFormat::Rgba8UnormSrgb,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 inst.slots[slot] = Some((texture, width, height, generation));
                 relayout = true;

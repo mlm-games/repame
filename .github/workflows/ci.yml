@@ -15,8 +15,25 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: repame
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: repame
+
+      - uses: actions/checkout@v4
+        with:
+          repository: mlm-games/repose
+          path: repose
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: mlm-games/renamite
+          path: renamite
+          persist-credentials: false
 
       - name: Install Linux dependencies
         run: |
@@ -37,8 +54,25 @@ jobs:
 
   wasm:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: repame
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: repame
+
+      - uses: actions/checkout@v4
+        with:
+          repository: mlm-games/repose
+          path: repose
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: mlm-games/renamite
+          path: renamite
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
         with:

@@ -4529,7 +4529,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "repame-anim"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "bevy_ecs",
  "repame-atlas",
@@ -4540,11 +4540,11 @@ dependencies = [
 
 [[package]]
 name = "repame-atlas"
-version = "0.3.48"
+version = "0.3.49"
 
 [[package]]
 name = "repame-audio"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "anyhow",
  "cpal",
@@ -4559,7 +4559,7 @@ dependencies = [
 
 [[package]]
 name = "repame-content"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "bevy_ecs",
  "flate2",
@@ -4574,7 +4574,7 @@ dependencies = [
 
 [[package]]
 name = "repame-fx"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "bevy_ecs",
  "getrandom 0.4.3",
@@ -4591,7 +4591,7 @@ dependencies = [
 
 [[package]]
 name = "repame-ik"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "glam 0.33.12",
  "repame-view3d",
@@ -4599,7 +4599,7 @@ dependencies = [
 
 [[package]]
 name = "repame-input"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "bevy_ecs",
  "glam 0.33.12",
@@ -4610,7 +4610,7 @@ dependencies = [
 
 [[package]]
 name = "repame-l10n"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "ron",
  "serde",
@@ -4618,7 +4618,7 @@ dependencies = [
 
 [[package]]
 name = "repame-nav"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "glam 0.33.12",
  "repame-physics",
@@ -4626,7 +4626,7 @@ dependencies = [
 
 [[package]]
 name = "repame-net"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "bevy_ecs",
  "repame-sim",
@@ -4634,7 +4634,7 @@ dependencies = [
 
 [[package]]
 name = "repame-physics"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "bevy_ecs",
  "glam 0.33.12",
@@ -4644,7 +4644,7 @@ dependencies = [
 
 [[package]]
 name = "repame-rapier2d"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "bevy_ecs",
  "glam 0.33.12",
@@ -4655,7 +4655,7 @@ dependencies = [
 
 [[package]]
 name = "repame-rapier3d"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "bevy_ecs",
  "glam 0.33.12",
@@ -4666,7 +4666,7 @@ dependencies = [
 
 [[package]]
 name = "repame-reflect"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "bevy_ecs",
  "log",
@@ -4677,7 +4677,7 @@ dependencies = [
 
 [[package]]
 name = "repame-save"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "game-utils",
  "repame-input",
@@ -4689,7 +4689,7 @@ dependencies = [
 
 [[package]]
 name = "repame-shell"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "anyhow",
  "cpal",
@@ -4718,7 +4718,7 @@ dependencies = [
 
 [[package]]
 name = "repame-sim"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "bevy_ecs",
  "glam 0.33.12",
@@ -4729,7 +4729,7 @@ dependencies = [
 
 [[package]]
 name = "repame-ui"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "glam 0.33.12",
  "repame-input",
@@ -4740,7 +4740,7 @@ dependencies = [
 
 [[package]]
 name = "repame-view2d"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4764,7 +4764,7 @@ dependencies = [
 
 [[package]]
 name = "repame-view3d"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "bytemuck",
  "glam 0.33.12",
@@ -4783,7 +4783,7 @@ dependencies = [
 
 [[package]]
 name = "repame-xr"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "glam 0.33.12",
  "js-sys",
@@ -4795,7 +4795,7 @@ dependencies = [
 
 [[package]]
 name = "repose-app"
-version = "0.39.55"
+version = "0.39.56"
 dependencies = [
  "log",
  "repose-core",
@@ -4806,7 +4806,7 @@ dependencies = [
 
 [[package]]
 name = "repose-canvas"
-version = "0.39.55"
+version = "0.39.56"
 dependencies = [
  "lyon_path",
  "lyon_tessellation",
@@ -4816,7 +4816,7 @@ dependencies = [
 
 [[package]]
 name = "repose-core"
-version = "0.39.55"
+version = "0.39.56"
 dependencies = [
  "accesskit",
  "log",
@@ -4830,7 +4830,7 @@ dependencies = [
 
 [[package]]
 name = "repose-devtools"
-version = "0.39.55"
+version = "0.39.56"
 dependencies = [
  "repose-core",
  "web-time",
@@ -4839,7 +4839,7 @@ dependencies = [
 
 [[package]]
 name = "repose-macros"
-version = "0.39.55"
+version = "0.39.56"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4848,7 +4848,7 @@ dependencies = [
 
 [[package]]
 name = "repose-navigation"
-version = "0.39.55"
+version = "0.39.56"
 dependencies = [
  "log",
  "repose-core",
@@ -4859,7 +4859,7 @@ dependencies = [
 
 [[package]]
 name = "repose-platform"
-version = "0.39.55"
+version = "0.39.56"
 dependencies = [
  "accesskit",
  "accesskit_android",
@@ -4896,7 +4896,7 @@ dependencies = [
 
 [[package]]
 name = "repose-render-wgpu"
-version = "0.39.55"
+version = "0.39.56"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4916,7 +4916,7 @@ dependencies = [
 
 [[package]]
 name = "repose-text"
-version = "0.39.55"
+version = "0.39.56"
 dependencies = [
  "font-awl",
  "js-sys",
@@ -4934,7 +4934,7 @@ dependencies = [
 
 [[package]]
 name = "repose-tree"
-version = "0.39.55"
+version = "0.39.56"
 dependencies = [
  "log",
  "rapidhash",
@@ -4947,7 +4947,7 @@ dependencies = [
 
 [[package]]
 name = "repose-ui"
-version = "0.39.55"
+version = "0.39.56"
 dependencies = [
  "log",
  "repose-core",

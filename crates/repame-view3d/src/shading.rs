@@ -238,9 +238,7 @@ pub fn material_fragment(model: &ShadingModel) -> Result<String, ShadingError> {
     body.push_str("    let view_fog = clamp((in.view_depth - camera.fog_range.x) / max(camera.fog_range.y - camera.fog_range.x, 1e-6), 0.0, 1.0) * clamp(camera.fog.x, 0.0, 1.0) * in.lit_flag;\n");
     body.push_str("    rgb = mix(rgb, camera.fog.yzw, view_fog);\n");
     body.push_str("    if (camera.render_params.x < 0.5) {\n");
-    body.push_str(
-        "        rgb = repame_tonemap(outColor.rgb, camera.fog_range.z, camera.fog_range.w);\n",
-    );
+    body.push_str("        rgb = repame_tonemap(rgb, camera.fog_range.z, camera.fog_range.w);\n");
     body.push_str("    }\n");
     body.push_str("    outColor = vec4<f32>(rgb, outColor.a);\n");
     Ok(format!(
@@ -330,5 +328,9 @@ mod tests {
         assert!(fragment.contains("camera.fog.yzw"), "{fragment}");
         assert!(fragment.contains("material.fog_curve"), "{fragment}");
         assert!(fragment.contains("curve == 7u"), "{fragment}");
+        assert!(
+            fragment.contains("repame_tonemap(rgb, camera.fog_range.z, camera.fog_range.w)"),
+            "camera fog must feed the tonemap input: {fragment}"
+        );
     }
 }

@@ -439,6 +439,9 @@ impl Default for PointLight {
     }
 }
 
+/// Near plane of the point-light cube projection.
+pub(crate) const POINT_CUBE_NEAR: f32 = 0.05;
+
 impl PointLight {
     /// Range after clamping.
     pub fn clamped_range(&self) -> f32 {
@@ -487,7 +490,11 @@ impl PointLight {
         if !pos.is_finite() {
             return None;
         }
-        Some(super::camera::cube_face_view_projs(pos, 0.05, range))
+        Some(super::camera::cube_face_view_projs(
+            pos,
+            POINT_CUBE_NEAR,
+            range,
+        ))
     }
 
     /// Dominant-axis face index for a fragment-to-light vector (matches
@@ -752,6 +759,37 @@ mod tests {
             PointLight { range: 0.0, ..p }.cube_faces().is_some(),
             "clamped range stays usable"
         );
+    }
+
+    #[test]
+    fn point_cube_depth_matches_linear_radial_projection() {
+        let p = PointLight {
+            position: [0.0; 3],
+            range: 30.0,
+            ..PointLight::default()
+        };
+        let faces = p.cube_faces().expect("valid faces");
+        let far = p.clamped_range();
+        let near = POINT_CUBE_NEAR;
+        for (d, face) in [
+            (Vec3::X, 0),
+            (Vec3::Y, 2),
+            (Vec3::Z, 4),
+            (Vec3::new(1.0, 0.6, -0.3), 0),
+        ] {
+            let dir = d.normalize();
+            let dist = 12.0;
+            let world = dir * dist;
+            let vp = Mat4::from_cols_array_2d(&faces[face]);
+            let clip = vp * glam::Vec4::new(world.x, world.y, world.z, 1.0);
+            let depth = clip.z / clip.w;
+            let m = dist * dir.abs().max_element();
+            let expected = far * (m - near) / (m * (far - near));
+            assert!(
+                (depth - expected).abs() < 1e-4,
+                "face {face}: depth {depth} != {expected}"
+            );
+        }
     }
 
     #[test]

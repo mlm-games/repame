@@ -689,8 +689,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 "#
 );
 
-fn point_light_shade_wgsl() -> &'static str {
-    r#"
+fn point_light_shade_wgsl() -> String {
+    const SOURCE: &str = r#"
+const REPAME_POINT_CUBE_NEAR: f32 = REPAME_POINT_CUBE_NEAR_LITERAL;
+
 fn repame_ggx_distribution(ndoth: f32, roughness: f32) -> f32 {
     let a = max(roughness * roughness, 0.0016);
     let a2 = a * a;
@@ -763,7 +765,12 @@ fn repame_point_shade(
     var pshadow: f32 = 1.0;
     if (use_cube && camera.point_params.y > 0.5 && lit_flag > 0.5) {
         let cube_uv = normalize(-to_light);
-        let ref_depth = dist / max(lrange, 1e-6) - camera.point_params.z;
+        let max_axis = max(abs(cube_uv.x), max(abs(cube_uv.y), abs(cube_uv.z)));
+        let far = max(lrange, 1e-6);
+        let near_ratio = REPAME_POINT_CUBE_NEAR / far;
+        let radial = max(dist / far - camera.point_params.z, 0.0);
+        let depth_ratio = max(radial * max_axis, near_ratio);
+        let ref_depth = (depth_ratio - near_ratio) / (depth_ratio * (1.0 - near_ratio));
         let lit_s = textureSampleCompareLevel(point_tex, point_smp, cube_uv, ref_depth);
         pshadow = mix(1.0, lit_s, camera.point_params.w);
     }
@@ -823,11 +830,15 @@ fn repame_point_accum_legacy(
     }
     return point_accum;
 }
-"#
+"#;
+    SOURCE.replace(
+        "REPAME_POINT_CUBE_NEAR_LITERAL",
+        &format!("{:.6}", super::shadow::POINT_CUBE_NEAR),
+    )
 }
 
 fn point_light_helper_wgsl(clusters: bool, cluster_binding: u32) -> String {
-    let mut source = String::from(point_light_shade_wgsl());
+    let mut source = point_light_shade_wgsl();
     if clusters {
         source.push_str(&super::cluster::fragment_wgsl(cluster_binding));
         source.push_str(
@@ -11131,6 +11142,16 @@ mod tests {
                 "face {face}: {ray:?} != {expected:?}"
             );
         }
+    }
+
+    #[test]
+    fn point_shadow_near_is_injected_into_wgsl() {
+        let source = point_light_shade_wgsl();
+        assert!(source.contains(&format!(
+            "const REPAME_POINT_CUBE_NEAR: f32 = {:.6};",
+            super::super::shadow::POINT_CUBE_NEAR
+        )));
+        assert!(!source.contains("REPAME_POINT_CUBE_NEAR_LITERAL"));
     }
 
     #[test]

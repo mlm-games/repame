@@ -921,8 +921,12 @@ fn dof(uv: vec2<f32>) -> vec3<f32> {
 }
 
 fn motion_blur(uv: vec2<f32>) -> vec3<f32> {
-    let vel = aux(uv).gb * post.params.x * post.params.y;
     let n = i32(post.params2.z + 0.5);
+    let vel = aux(uv).gb * post.params.x * post.texel.zw;
+    let len = length(vel);
+    let max_len = post.params.y * 2.0;
+    let clamped = select(vel, vel * (max_len / max(len, 1e-6)), len > max_len);
+    let offset = clamped * post.texel.xy;
     var acc = vec3<f32>(0.0);
     var wsum = 0.0;
     for (var i: i32 = 0; i < 16; i = i + 1) {
@@ -930,7 +934,7 @@ fn motion_blur(uv: vec2<f32>) -> vec3<f32> {
             break;
         }
         let t = select(0.0, f32(i) / f32(max(n - 1, 1)) - 0.5, n > 1);
-        acc = acc + src(uv - vel * post.texel.xy * t);
+        acc = acc + src(uv - offset * t);
         wsum = wsum + 1.0;
     }
     return acc / max(wsum, 1.0);
@@ -1332,6 +1336,7 @@ mod tests {
         validates("POST_WGSL", POST_WGSL);
         assert!(POST_WGSL.contains("repame_tonemap("));
         assert!(POST_WGSL.contains("mode < 8.5"));
+        assert!(POST_WGSL.contains("let max_len = post.params.y * 2.0;"));
         parses("DEPTH_VELOCITY_WGSL", DEPTH_VELOCITY_WGSL);
         parses(
             "depth_velocity_shader(supported)",

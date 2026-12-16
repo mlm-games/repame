@@ -212,18 +212,22 @@ impl PickFeed {
     }
 
     pub fn take(&mut self, device: &wgpu::Device) -> Option<PickResult> {
-        let (slot, hit) = self.picker.take(device)?;
-        let at = self.pending.iter().position(|(index, _)| *index == slot)?;
-        let (_, meta) = self.pending.remove(at)?;
-        let (pick_id, distance) = hit?;
-        Some(PickResult {
-            id: meta.id,
-            kind: meta.kind,
-            origin: meta.origin,
-            dir: meta.dir,
-            pick_id,
-            distance,
-        })
+        loop {
+            let (slot, hit) = self.picker.take(device)?;
+            let at = self.pending.iter().position(|(index, _)| *index == slot)?;
+            let (_, meta) = self.pending.remove(at)?;
+            let Some((pick_id, distance)) = hit else {
+                continue;
+            };
+            return Some(PickResult {
+                id: meta.id,
+                kind: meta.kind,
+                origin: meta.origin,
+                dir: meta.dir,
+                pick_id,
+                distance,
+            });
+        }
     }
 
     /// Drains every completed pick, including the maps started this call.

@@ -621,7 +621,7 @@ fn resolve_move(
                     x: gp.x,
                     z: gp.y,
                 },
-                (None, None) => View3dEvent::Hover { x: None, z: None },
+                _ => View3dEvent::Hover { x: None, z: None },
             };
             vec![ray, pick]
         }

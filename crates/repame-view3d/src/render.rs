@@ -85,6 +85,8 @@ struct Camera {
     // (intensity, ambient, specular, enabled).
     probe_pos: array<vec4<f32>, 4>,
     probe_params: array<vec4<f32>, 4>,
+    // (near, far, cluster enabled, cube caster slot + 1).
+    cluster_params: vec4<f32>,
 };
 
 struct SkinPalette {
@@ -430,53 +432,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             }
         }
     }
-    var point_accum = vec3<f32>(0.0);
-    let point_count = i32(camera.point_params.x + 0.5);
-    for (var pi: i32 = 0; pi < 8; pi = pi + 1) {
-        if (pi >= point_count) { break; }
-        var lpos: vec3<f32>;
-        var lcol: vec3<f32>;
-        if (pi == 0) { lpos = camera.point_pos0.xyz; lcol = camera.point_col0.xyz; }
-        else if (pi == 1) { lpos = camera.point_pos1.xyz; lcol = camera.point_col1.xyz; }
-        else if (pi == 2) { lpos = camera.point_pos2.xyz; lcol = camera.point_col2.xyz; }
-        else if (pi == 3) { lpos = camera.point_pos3.xyz; lcol = camera.point_col3.xyz; }
-        else if (pi == 4) { lpos = camera.point_pos4.xyz; lcol = camera.point_col4.xyz; }
-        else if (pi == 5) { lpos = camera.point_pos5.xyz; lcol = camera.point_col5.xyz; }
-        else if (pi == 6) { lpos = camera.point_pos6.xyz; lcol = camera.point_col6.xyz; }
-        else { lpos = camera.point_pos7.xyz; lcol = camera.point_col7.xyz; }
-        var lrange: f32;
-        var linten: f32;
-        if (pi == 0) { lrange = camera.point_pos0.w; linten = camera.point_col0.w; }
-        else if (pi == 1) { lrange = camera.point_pos1.w; linten = camera.point_col1.w; }
-        else if (pi == 2) { lrange = camera.point_pos2.w; linten = camera.point_col2.w; }
-        else if (pi == 3) { lrange = camera.point_pos3.w; linten = camera.point_col3.w; }
-        else if (pi == 4) { lrange = camera.point_pos4.w; linten = camera.point_col4.w; }
-        else if (pi == 5) { lrange = camera.point_pos5.w; linten = camera.point_col5.w; }
-        else if (pi == 6) { lrange = camera.point_pos6.w; linten = camera.point_col6.w; }
-        else { lrange = camera.point_pos7.w; linten = camera.point_col7.w; }
-        let to_light = lpos - in.world_pos;
-        let dist = length(to_light);
-        if (dist < lrange && dist > 1e-4) {
-            let ldir = to_light / dist;
-            let atten = linten / (dist * dist + 1.0);
-            let pndl = max(dot(n, ldir), 0.0);
-            var pshadow: f32 = 1.0;
-            if (camera.point_params.y > 0.5 && in.lit_flag > 0.5) {
-                let cube_uv = normalize(-to_light);
-                let ref_depth = dist / max(lrange, 1e-6) - camera.point_params.z;
-                let lit_s = textureSampleCompareLevel(
-                    point_tex, point_smp, cube_uv, ref_depth);
-                pshadow = mix(1.0, lit_s, camera.point_params.w);
-            }
-            let pdiff = base * (1.0 - in.metallic) * pndl * atten;
-            let ph = normalize(ldir + v);
-            let pspec_pow = mix(256.0, 8.0, clamp(in.roughness, 0.0, 1.0));
-            let pspec = mix(lcol, base, in.metallic)
-                * pow(max(dot(n, ph), 0.0), pspec_pow)
-                * (1.0 - in.roughness) * atten;
-            point_accum = point_accum + (pdiff * lcol + pspec) * pshadow * in.lit_flag;
-        }
-    }
+    let point_accum = repame_point_accum(
+        in.world_pos,
+        n,
+        v,
+        base,
+        in.metallic,
+        in.roughness,
+        in.lit_flag,
+        spec_pow,
+    );
     let probe = repame_probe(in.world_pos, n, v, base, in.metallic, in.roughness) * in.lit_flag;
     let lit = base * camera.ambient + (camera.light_color * diffuse + spec) * shadow + point_accum + in.emissive + probe;
     var rgb = mix(base, lit, in.lit_flag);
@@ -580,7 +545,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 /// the frame's existing shadow/probe group, so shading reproduces the legacy
 /// sun, ambient, shadow map, cascades, point lights, probes, fog and tone-map
 /// terms. Material-program colour registers are not reprogrammable here.
-const DEFERRED_SHADER: &str = r#"
+const DEFERRED_SHADER_HEAD: &str = r#"
 struct Camera {
     view_proj: mat4x4<f32>,
     light_dir: vec3<f32>,
@@ -623,6 +588,7 @@ struct Camera {
     point_params: vec4<f32>,
     probe_pos: array<vec4<f32>, 4>,
     probe_params: array<vec4<f32>, 4>,
+    cluster_params: vec4<f32>,
 };
 
 @group(0) @binding(0) var albedo_tex: texture_2d<f32>;
@@ -645,7 +611,9 @@ struct Camera {
 @group(1) @binding(8) var probe_tex2: texture_cube<f32>;
 @group(1) @binding(9) var probe_tex3: texture_cube<f32>;
 @group(1) @binding(10) var probe_smp: sampler;
+"#;
 
+const DEFERRED_SHADER_BODY: &str = r#"
 fn repame_pbr_neutral(c: vec3<f32>) -> vec3<f32> {
     let start_compression = 0.8 - 0.04;
     let desaturation = 0.15;
@@ -846,6 +814,81 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         * pow(max(dot(n, h), 0.0), spec_pow)
         * (1.0 - roughness) * camera.diffuse;
 
+    let point_accum = repame_point_accum(
+        world_pos,
+        n,
+        v,
+        base,
+        metallic,
+        roughness,
+        lit_flag,
+        spec_pow,
+    );
+
+    let emissive = g_emissive.rgb;
+    let probe = repame_probe(world_pos, n, v, base, metallic, roughness) * lit_flag;
+    let lit = base * camera.ambient + (camera.light_color * diffuse + spec) * shadow
+        + point_accum + emissive + probe;
+    var rgb = mix(base, lit, lit_flag);
+    let fog_t = clamp((view_depth - camera.fog_range.x)
+        / max(camera.fog_range.y - camera.fog_range.x, 1e-6), 0.0, 1.0)
+        * clamp(camera.fog.x, 0.0, 1.0);
+    rgb = mix(rgb, camera.fog.yzw, fog_t * lit_flag);
+    rgb = repame_tonemap(rgb, camera.fog_range.z, camera.fog_range.w);
+    return vec4<f32>(rgb, albedo.a);
+}
+"#;
+
+fn point_light_shade_wgsl() -> &'static str {
+    r#"
+fn repame_point_shade(
+    lpos: vec3<f32>,
+    lcol: vec3<f32>,
+    lrange: f32,
+    linten: f32,
+    world_pos: vec3<f32>,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    base: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    lit_flag: f32,
+    spec_pow: f32,
+    use_cube: bool,
+) -> vec3<f32> {
+    let to_light = lpos - world_pos;
+    let dist = length(to_light);
+    if (dist >= lrange || dist <= 1e-4) {
+        return vec3<f32>(0.0);
+    }
+    let ldir = to_light / dist;
+    let atten = linten / (dist * dist + 1.0);
+    let pndl = max(dot(n, ldir), 0.0);
+    var pshadow: f32 = 1.0;
+    if (use_cube && camera.point_params.y > 0.5 && lit_flag > 0.5) {
+        let cube_uv = normalize(-to_light);
+        let ref_depth = dist / max(lrange, 1e-6) - camera.point_params.z;
+        let lit_s = textureSampleCompareLevel(point_tex, point_smp, cube_uv, ref_depth);
+        pshadow = mix(1.0, lit_s, camera.point_params.w);
+    }
+    let pdiff = base * (1.0 - metallic) * pndl * atten;
+    let ph = normalize(ldir + v);
+    let pspec = mix(lcol, base, metallic)
+        * pow(max(dot(n, ph), 0.0), spec_pow)
+        * (1.0 - roughness) * atten;
+    return (pdiff * lcol + pspec) * pshadow * lit_flag;
+}
+
+fn repame_point_accum_legacy(
+    world_pos: vec3<f32>,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    base: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    lit_flag: f32,
+    spec_pow: f32,
+) -> vec3<f32> {
     var point_accum = vec3<f32>(0.0);
     let point_count = i32(camera.point_params.x + 0.5);
     for (var pi: i32 = 0; pi < 8; pi = pi + 1) {
@@ -870,40 +913,105 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         else if (pi == 5) { lrange = camera.point_pos5.w; linten = camera.point_col5.w; }
         else if (pi == 6) { lrange = camera.point_pos6.w; linten = camera.point_col6.w; }
         else { lrange = camera.point_pos7.w; linten = camera.point_col7.w; }
-        let to_light = lpos - world_pos;
-        let dist = length(to_light);
-        if (dist < lrange && dist > 1e-4) {
-            let ldir = to_light / dist;
-            let atten = linten / (dist * dist + 1.0);
-            let pndl = max(dot(n, ldir), 0.0);
-            var pshadow: f32 = 1.0;
-            if (camera.point_params.y > 0.5 && lit_flag > 0.5) {
-                let cube_uv = normalize(-to_light);
-                let ref_depth = dist / max(lrange, 1e-6) - camera.point_params.z;
-                pshadow = mix(1.0, textureSampleCompareLevel(point_tex, point_smp, cube_uv, ref_depth), camera.point_params.w);
-            }
-            let pdiff = base * (1.0 - metallic) * pndl * atten;
-            let ph = normalize(ldir + v);
-            let pspec = mix(lcol, base, metallic)
-                * pow(max(dot(n, ph), 0.0), spec_pow)
-                * (1.0 - roughness) * atten;
-            point_accum = point_accum + (pdiff * lcol + pspec) * pshadow * lit_flag;
-        }
+        point_accum = point_accum
+            + repame_point_shade(
+                lpos,
+                lcol,
+                lrange,
+                linten,
+                world_pos,
+                n,
+                v,
+                base,
+                metallic,
+                roughness,
+                lit_flag,
+                spec_pow,
+                true,
+            );
     }
-
-    let emissive = g_emissive.rgb;
-    let probe = repame_probe(world_pos, n, v, base, metallic, roughness) * lit_flag;
-    let lit = base * camera.ambient + (camera.light_color * diffuse + spec) * shadow
-        + point_accum + emissive + probe;
-    var rgb = mix(base, lit, lit_flag);
-    let fog_t = clamp((view_depth - camera.fog_range.x)
-        / max(camera.fog_range.y - camera.fog_range.x, 1e-6), 0.0, 1.0)
-        * clamp(camera.fog.x, 0.0, 1.0);
-    rgb = mix(rgb, camera.fog.yzw, fog_t * lit_flag);
-    rgb = repame_tonemap(rgb, camera.fog_range.z, camera.fog_range.w);
-    return vec4<f32>(rgb, albedo.a);
+    return point_accum;
 }
-"#;
+"#
+}
+
+fn point_light_helper_wgsl(clusters: bool, cluster_binding: u32) -> String {
+    let mut source = String::from(point_light_shade_wgsl());
+    if clusters {
+        source.push_str(&super::cluster::fragment_wgsl(cluster_binding));
+        source.push_str(
+            r#"
+fn repame_point_accum(
+    world_pos: vec3<f32>,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    base: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    lit_flag: f32,
+    spec_pow: f32,
+) -> vec3<f32> {
+    if (camera.cluster_params.z > 0.5) {
+        let cluster = repame_cluster_at(world_pos);
+        let count = min(repame_cluster_counts[cluster], REPAME_CLUSTER_MAX_LIGHTS);
+        let first = cluster * REPAME_CLUSTER_MAX_LIGHTS;
+        let caster = u32(camera.cluster_params.w + 0.5);
+        var point_accum = vec3<f32>(0.0);
+        for (var i: u32 = 0u; i < count; i = i + 1u) {
+            let li = repame_cluster_indices[first + i];
+            let light = repame_cluster_lights[li];
+            point_accum = point_accum
+                + repame_point_shade(
+                    light.pos_range.xyz,
+                    light.color_intensity.xyz,
+                    light.pos_range.w,
+                    light.color_intensity.w,
+                    world_pos,
+                    n,
+                    v,
+                    base,
+                    metallic,
+                    roughness,
+                    lit_flag,
+                    spec_pow,
+                    li + 1u == caster,
+                );
+        }
+        return point_accum;
+    }
+    return repame_point_accum_legacy(
+        world_pos, n, v, base, metallic, roughness, lit_flag, spec_pow);
+}
+"#,
+        );
+    } else {
+        source.push_str(
+            r#"
+fn repame_point_accum(
+    world_pos: vec3<f32>,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    base: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    lit_flag: f32,
+    spec_pow: f32,
+) -> vec3<f32> {
+    return repame_point_accum_legacy(
+        world_pos, n, v, base, metallic, roughness, lit_flag, spec_pow);
+}
+"#,
+        );
+    }
+    source
+}
+
+fn deferred_shader(clusters: bool) -> String {
+    let mut source = String::from(DEFERRED_SHADER_HEAD);
+    source.push_str(&point_light_helper_wgsl(clusters, 6));
+    source.push_str(DEFERRED_SHADER_BODY);
+    source
+}
 
 /// The GPU-skin blend [`SHADER_PREFIX`]'s `vs_main` carries, verbatim.
 /// Spliced out for devices without `VERTEX_STORAGE` (see [`scene_prefix`]);
@@ -949,13 +1057,14 @@ const SCENE_SKIN_BODY_WGSL: &str = r#"if (skin_mix > 0.5) {
 /// form splices out the palette declaration and
 /// [`SCENE_SKIN_BODY_WGSL`], leaving a module that reads no storage buffer
 /// and therefore matches a camera layout without binding 1.
-fn scene_prefix(skinning: GpuSkinning) -> String {
+fn scene_prefix(skinning: GpuSkinning, clusters: bool) -> String {
     let mut source = String::from(SHADER_PREFIX);
     if !skinning.is_supported() {
         strip_skin_palette(&mut source);
         let stripped = source.replace(SCENE_SKIN_BODY_WGSL, "");
         source = stripped;
     }
+    source.push_str(&point_light_helper_wgsl(clusters, 3));
     source
 }
 
@@ -963,24 +1072,28 @@ fn scene_prefix(skinning: GpuSkinning) -> String {
 /// legacy fragment stage. Material programs reuse the same prefix with
 /// their own fragment stage, so the vertex path and every binding stay
 /// identical.
-fn scene_shader(skinning: GpuSkinning) -> String {
-    let mut source = scene_prefix(skinning);
+fn scene_shader(skinning: GpuSkinning, clusters: bool) -> String {
+    let mut source = scene_prefix(skinning, clusters);
     source.push_str(SHADER_LEGACY_FS);
     source
 }
 
 /// The G-buffer pipeline's module: the shared vertex prefix with the MRT
 /// fragment stage, with the same skinning capability splice as the scene.
-fn gbuffer_shader(skinning: GpuSkinning) -> String {
-    let mut source = scene_prefix(skinning);
+fn gbuffer_shader(skinning: GpuSkinning, clusters: bool) -> String {
+    let mut source = scene_prefix(skinning, clusters);
     source.push_str(GBUFFER_FS);
     source
 }
 
 /// G-buffer module for one lowered material program: the shared vertex prefix
 /// with the combinator chain feeding albedo and the MRT fragment stage.
-fn gbuffer_material_shader(skinning: GpuSkinning, model: &super::material::ShadingModel) -> String {
-    let mut source = scene_prefix(skinning);
+fn gbuffer_material_shader(
+    skinning: GpuSkinning,
+    clusters: bool,
+    model: &super::material::ShadingModel,
+) -> String {
+    let mut source = scene_prefix(skinning, clusters);
     source.push_str(GBUFFER_STRUCT_WGSL);
     source
         .push_str(&super::shading::gbuffer_fragment(model).expect("registered materials validate"));
@@ -1236,6 +1349,8 @@ struct CameraUniform {
     probe_pos: [[f32; 4]; super::reflection::MAX_PROBES],
     /// `(intensity, ambient, specular, enabled)` per reflection probe.
     probe_params: [[f32; 4]; super::reflection::MAX_PROBES],
+    /// `(near, far, cluster enabled, cube caster slot + 1)`.
+    cluster_params: [f32; 4],
 }
 
 /// The scene vertex layout, shared by the default and material pipelines.
@@ -1322,7 +1437,7 @@ const VERTEX_ATTRIBUTES: &[wgpu::VertexAttribute] = &[
     },
 ];
 
-const _: () = assert!(size_of::<CameraUniform>() == 960);
+const _: () = assert!(size_of::<CameraUniform>() == 976);
 
 /// Lowers a material's shading uniform into the GPU block, resolving the
 /// texture page each unit samples.
@@ -1356,19 +1471,29 @@ fn material_slot_uniform(entry: &MaterialEntry) -> MaterialUniform {
     material_uniform_for(&entry.uniform, &pages)
 }
 
-/// Frame light rig: one directional sun plus up to
-/// [`MAX_POINTS`](crate::MAX_POINTS) point lights. The directional light
-/// keeps its legacy role (diffuse + specular + single shadow map); point
-/// lights add inverse-square diffuse + specular without shadows unless
-/// [`LightRig::point_shadows`] arms the cube pass. Everything is linear
+/// Frame light rig: one directional sun plus point lights. The directional
+/// light keeps its legacy role (diffuse + specular + single shadow map);
+/// point lights add inverse-square diffuse + specular without shadows unless
+/// [`LightRig::point_shadows`] arms the cube pass. Up to
+/// [`MAX_POINTS`](crate::MAX_POINTS) points use the uniform slots; more
+/// (or any count when [`LightRig::clustered`] is set) run through the
+/// clustered forward pass on devices that support it, up to
+/// [`MAX_CLUSTER_LIGHTS`](crate::MAX_CLUSTER_LIGHTS). Everything is linear
 /// space; flat groups ignore the whole rig.
 #[derive(Clone, Debug)]
 pub struct LightRig {
     /// Directional sun (same semantics as the old `SceneLight`).
     pub sun: SceneLight,
-    /// Point lights in submission order. Past `MAX_POINTS` the batch
-    /// keeps the brightest (color luminance times intensity) and warns.
+    /// Point lights in submission order. Past
+    /// [`MAX_CLUSTER_LIGHTS`](crate::MAX_CLUSTER_LIGHTS) the batch keeps the
+    /// brightest (color luminance times intensity) and warns. Devices
+    /// without cluster support shade the brightest
+    /// [`MAX_POINTS`](crate::MAX_POINTS).
     pub points: Vec<super::shadow::PointLight>,
+    /// Force the clustered forward path even with at most
+    /// [`MAX_POINTS`](crate::MAX_POINTS) point lights. Past that count the
+    /// clustered path engages automatically where the device supports it.
+    pub clustered: bool,
     /// Cascade rig for the sun. `Some` replaces the legacy single map
     /// with fitted slices (same strength/bias semantics, per-slice fit).
     /// `None` (default) keeps the legacy `ShadowDesc` path exactly.
@@ -1388,6 +1513,7 @@ impl Default for LightRig {
         Self {
             sun: SceneLight::default(),
             points: Vec::new(),
+            clustered: false,
             cascades: None,
             point_shadows: None,
             point_bias: 0.005,
@@ -3536,6 +3662,15 @@ pub struct SceneBatch {
     /// Device capability staged with [`SceneBatch::set_gpu_occlusion`]: the
     /// feed is armed only where the device runs it.
     gpu_occlusion: GpuOcclusion,
+    /// Device capability staged with [`SceneBatch::set_clusters`]: the
+    /// clustered point-light pass is built only where the device runs it.
+    gpu_clusters: super::cluster::GpuClusters,
+    /// The staged rig asked for clustering (explicitly or by exceeding the
+    /// uniform light slots); the GPU entry decides whether the device runs it.
+    cluster_requested: bool,
+    /// Clip range used for cluster z slices.
+    cluster_near: f32,
+    cluster_far: f32,
     /// [`SceneBatch::finish`] decided this frame re-tests its rejects in
     /// phase two.
     occlusion_phase_two: bool,
@@ -3724,8 +3859,9 @@ fn camera_bind_group(
     camera: &wgpu::Buffer,
     skin: Option<&wgpu::Buffer>,
     morph: Option<&wgpu::Buffer>,
+    clusters: Option<&ClusterBuffers>,
 ) -> wgpu::BindGroup {
-    let mut entries = Vec::with_capacity(3);
+    let mut entries = Vec::with_capacity(6);
     entries.push(wgpu::BindGroupEntry {
         binding: 0,
         resource: camera.as_entire_binding(),
@@ -3740,6 +3876,20 @@ fn camera_bind_group(
         entries.push(wgpu::BindGroupEntry {
             binding: 2,
             resource: morph.as_entire_binding(),
+        });
+    }
+    if let Some(clusters) = clusters {
+        entries.push(wgpu::BindGroupEntry {
+            binding: 3,
+            resource: clusters.lights.as_entire_binding(),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 4,
+            resource: clusters.counts.as_entire_binding(),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 5,
+            resource: clusters.indices.as_entire_binding(),
         });
     }
     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -3859,6 +4009,7 @@ impl SceneBatch {
                 point_params: [0.0, 0.0, 0.005, 1.0],
                 probe_pos: [[0.0; 4]; super::reflection::MAX_PROBES],
                 probe_params: [[0.0; 4]; super::reflection::MAX_PROBES],
+                cluster_params: [super::camera::NEAR, super::camera::FAR, 0.0, 0.0],
             },
             camera_pos: [0.0, 0.0, 0.0],
             view_proj: Mat4::IDENTITY,
@@ -3877,6 +4028,10 @@ impl SceneBatch {
             occlusion: None,
             occlusion_feed: None,
             gpu_occlusion: GpuOcclusion::Supported,
+            gpu_clusters: super::cluster::GpuClusters::Supported,
+            cluster_requested: false,
+            cluster_near: super::camera::NEAR,
+            cluster_far: super::camera::FAR,
             occlusion_phase_two: false,
             occluded: 0,
             occlusion_candidates: Vec::new(),
@@ -3997,9 +4152,12 @@ impl SceneBatch {
     /// Full frame light rig: sun (same fields as [`set_light`](SceneBatch::set_light))
     /// plus point lights and the cascade selector. `set_light` stays the
     /// legacy shorthand; this is the deliberate path for cascades and
-    /// points. Points past [`MAX_POINTS`](crate::MAX_POINTS) keep the
-    /// brightest (score = max color channel times clamped intensity) with
-    /// a warning; NaN colors score zero so corrupt lights drop first.
+    /// points. Past [`MAX_POINTS`](crate::MAX_POINTS) (or with
+    /// [`LightRig::clustered`]) the clustered forward path handles up to
+    /// [`MAX_CLUSTER_LIGHTS`](crate::MAX_CLUSTER_LIGHTS) lights on supported
+    /// devices; past that cap, and on devices without cluster support, the
+    /// brightest state is kept (score = max color channel times clamped
+    /// intensity) so NaN colors drop first.
     /// `point_shadows` out of range disables the cube pass with a warning.
     /// Cascade matrices fit here from the camera (pass `cam.eye()`,
     /// `cam.view_matrix()`, and the inverse view-proj): the same sources
@@ -4035,20 +4193,36 @@ impl SceneBatch {
     ) {
         self.set_light(rig.sun);
         let mut points: Vec<super::shadow::PointLight> = rig.points.clone();
-        if points.len() > crate::MAX_POINTS {
+        if points.len() > super::cluster::MAX_CLUSTER_LIGHTS {
+            let total = points.len();
             points.sort_by(|a, b| {
                 b.score()
                     .partial_cmp(&a.score())
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
-            points.truncate(crate::MAX_POINTS);
+            points.truncate(super::cluster::MAX_CLUSTER_LIGHTS);
             log::warn!(
-                "scene_batch[{}]: keeping brightest {} of {} point lights",
+                "scene_batch[{}]: keeping brightest {} of {total} point lights",
                 self.id,
-                crate::MAX_POINTS,
-                rig.points.len()
+                super::cluster::MAX_CLUSTER_LIGHTS
             );
         }
+        let total_points = points.len();
+        let mut legacy_points = points.clone();
+        if legacy_points.len() > crate::MAX_POINTS {
+            legacy_points.sort_by(|a, b| {
+                b.score()
+                    .partial_cmp(&a.score())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            legacy_points.truncate(crate::MAX_POINTS);
+        }
+        let (near, far) = super::cluster::clamp_planes(near, far);
+        self.cluster_near = near;
+        self.cluster_far = far;
+        self.camera.cluster_params[0] = near;
+        self.camera.cluster_params[1] = far;
+        self.cluster_requested = rig.clustered || total_points > crate::MAX_POINTS;
         let eye = glam::Vec3::from(cam_eye);
         let mut set = |slot: usize, pos: [f32; 4], col: [f32; 4]| match slot {
             0 => {
@@ -4085,7 +4259,7 @@ impl SceneBatch {
             }
         };
         for slot in 0..crate::MAX_POINTS {
-            match points.get(slot) {
+            match legacy_points.get(slot) {
                 Some(p) => {
                     let inten = if p.intensity.is_finite() {
                         p.intensity.max(0.0)
@@ -4508,11 +4682,12 @@ impl SceneBatch {
             }
             return;
         }
+        let clusters = res.clusters.is_some();
         let mut built = Vec::with_capacity(self.materials.len());
         for entry in &self.materials {
             let fragment = super::shading::material_fragment(&entry.model)
                 .expect("registered materials validate");
-            let mut source = scene_prefix(res.skin);
+            let mut source = scene_prefix(res.skin, clusters);
             source.push_str(&fragment);
             let module =
                 shader_compat::module(device, "repame_view3d_material", source.to_string());
@@ -4521,7 +4696,7 @@ impl SceneBatch {
             // premultiply by it.
             let opaque_fragment =
                 fragment.replace("return outColor;", "return vec4<f32>(outColor.rgb, 1.0);");
-            let mut opaque_source = scene_prefix(res.skin);
+            let mut opaque_source = scene_prefix(res.skin, clusters);
             opaque_source.push_str(&opaque_fragment);
             let opaque_module = shader_compat::module(
                 device,
@@ -4602,7 +4777,7 @@ impl SceneBatch {
             let gbuffer_module = shader_compat::module(
                 device,
                 "repame_view3d_gbuffer_material",
-                gbuffer_material_shader(res.skin, &entry.model),
+                gbuffer_material_shader(res.skin, clusters, &entry.model),
             );
             let gbuffer_targets: [Option<wgpu::ColorTargetState>; 4] = std::array::from_fn(|_| {
                 Some(wgpu::ColorTargetState {
@@ -5031,6 +5206,7 @@ impl SceneBatch {
         let cam_layout = res.cam_layout.clone();
         let skin = res.skin_buffer.clone();
         let morph = res.morph_buffer.clone();
+        let cluster_buffers = res.clusters.as_ref().map(|c| c.buffers.clone());
         let probes = self.probes.clone();
         let gpu = res.probes.as_mut().expect("probe state just built");
         gpu.frames = gpu.frames.wrapping_add(1);
@@ -5088,6 +5264,7 @@ impl SceneBatch {
                             &buffer,
                             skin.as_ref(),
                             morph.as_ref(),
+                            cluster_buffers.as_ref(),
                         );
                         (buffer, bind)
                     })
@@ -5445,6 +5622,17 @@ impl SceneBatch {
     /// is rebuilt rather than reused.
     pub fn set_gpu_occlusion(&mut self, mode: GpuOcclusion) {
         self.gpu_occlusion = mode;
+    }
+
+    /// Declares whether the device behind this batch can run the clustered
+    /// point-light pass ([`GpuClusters`](crate::GpuClusters), read from the
+    /// adapter at device creation). Defaults to
+    /// [`GpuClusters::Supported`](crate::GpuClusters::Supported). The mode is
+    /// part of the resource key, so an entry built for the other mode is
+    /// rebuilt. On unsupported devices lights past
+    /// [`MAX_POINTS`](crate::MAX_POINTS) fall back to the brightest eight.
+    pub fn set_clusters(&mut self, mode: super::cluster::GpuClusters) {
+        self.gpu_clusters = mode;
     }
 
     /// Stages the frame's occlusion test: [`finish`](SceneBatch::finish)
@@ -5926,68 +6114,83 @@ impl SceneBatch {
         let module = shader_compat::module(
             device,
             "repame_view3d_deferred",
-            DEFERRED_SHADER.to_string(),
+            deferred_shader(res.clusters.is_some()),
         );
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("repame_view3d_deferred_bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
+        let mut layout_entries = vec![
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+        ];
+        if res.clusters.is_some() {
+            for binding in 6..=8 {
+                layout_entries.push(wgpu::BindGroupLayoutEntry {
+                    binding,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
                     count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
+                });
+            }
+        }
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("repame_view3d_deferred_bgl"),
+            entries: &layout_entries,
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("repame_view3d_deferred_smp"),
@@ -6016,6 +6219,7 @@ impl SceneBatch {
         };
         let camera = res.camera.clone();
         let cache = res.pipeline_cache.clone();
+        let cluster_buffers = res.clusters.as_ref().map(|c| c.buffers.clone());
         for spec in &self.passes {
             if spec.kind != super::pass::PassKind::Deferred {
                 continue;
@@ -6053,35 +6257,50 @@ impl SceneBatch {
                 );
                 state.pipelines.insert(format, pipeline);
             }
+            let mut bind_entries = vec![
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&albedo),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&normal),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&material),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&state.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: camera.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&emissive),
+                },
+            ];
+            if let Some(clusters) = cluster_buffers.as_ref() {
+                bind_entries.push(wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: clusters.lights.as_entire_binding(),
+                });
+                bind_entries.push(wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: clusters.counts.as_entire_binding(),
+                });
+                bind_entries.push(wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: clusters.indices.as_entire_binding(),
+                });
+            }
             let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("repame_view3d_deferred_bg"),
                 layout: &state.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&albedo),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&normal),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&material),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::Sampler(&state.sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: camera.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(&emissive),
-                    },
-                ],
+                entries: &bind_entries,
             });
             state.binds.insert(spec.index, bind);
         }
@@ -7223,6 +7442,8 @@ impl SceneBatch {
         // phase-two buffers must not be reused where the feed can run.
         let skin_supported = self.skinning.is_supported();
         let occlusion_supported = self.gpu_occlusion.is_supported();
+        let cluster_supported = self.gpu_clusters.is_supported()
+            && device.limits().max_storage_buffers_per_shader_stage >= 3;
         let key = (
             screen.target_format,
             screen.sample_count,
@@ -7235,7 +7456,7 @@ impl SceneBatch {
             cascade_count,
             cube_size,
             skin_slots,
-            (skin_supported, occlusion_supported),
+            (skin_supported, occlusion_supported, cluster_supported),
         );
         let fresh = resources
             .get::<SceneResources>()
@@ -7256,7 +7477,7 @@ impl SceneBatch {
         let shader = shader_compat::module(
             device,
             "repame_view3d",
-            scene_shader(self.skinning).to_string(),
+            scene_shader(self.skinning, cluster_supported).to_string(),
         );
         let camera = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("repame_view3d_camera"),
@@ -7264,6 +7485,7 @@ impl SceneBatch {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let clusters = cluster_supported.then(|| ClusterGpu::new(device, &camera));
         let (mag, min, mipmap) = match self.desc.filter {
             SceneFilter::Nearest => (
                 wgpu::FilterMode::Nearest,
@@ -7346,6 +7568,20 @@ impl SceneBatch {
                 count: None,
             });
         }
+        if cluster_supported {
+            for binding in 3..=5 {
+                cam_entries.push(wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                });
+            }
+        }
         let cam_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("repame_view3d_cam_bgl"),
             entries: &cam_entries,
@@ -7375,6 +7611,7 @@ impl SceneBatch {
             &camera,
             skin_buffer.as_ref(),
             morph_buffer.as_ref(),
+            clusters.as_ref().map(|c| &c.buffers),
         );
         let page_levels = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("repame_view3d_page_levels"),
@@ -7800,7 +8037,7 @@ impl SceneBatch {
         let gbuffer_shader = shader_compat::module(
             device,
             "repame_view3d_gbuffer",
-            gbuffer_shader(self.skinning).to_string(),
+            gbuffer_shader(self.skinning, cluster_supported).to_string(),
         );
         let gbuffer_targets: [Option<wgpu::ColorTargetState>; 4] = std::array::from_fn(|_| {
             Some(wgpu::ColorTargetState {
@@ -7878,6 +8115,7 @@ impl SceneBatch {
             &shadow_camera_buf,
             skin_buffer.as_ref(),
             morph_buffer.as_ref(),
+            clusters.as_ref().map(|c| &c.buffers),
         );
         // One camera per cascade slice and per cube face: `write_buffer` is
         // applied at the start of the submission, so reusing a single buffer
@@ -7896,6 +8134,7 @@ impl SceneBatch {
                 &buffer,
                 skin_buffer.as_ref(),
                 morph_buffer.as_ref(),
+                clusters.as_ref().map(|c| &c.buffers),
             );
             (buffer, bind)
         };
@@ -8137,6 +8376,7 @@ impl SceneBatch {
             .expect("resident page capacity is valid");
         let entry = SceneEntry {
             key,
+            clusters,
             pipeline_depth: mk("repame_view3d_depth", true, false),
             pipeline_depth_only: mk_depth_only(),
             pipeline_flat: mk("repame_view3d_flat", false, false),
@@ -8280,7 +8520,29 @@ impl SceneBatch {
         }
         res.verts = res.geometry.buffer().clone();
         res.indices = res.index_arena.buffer().clone();
-        queue.write_buffer(&res.camera, 0, bytemuck::cast_slice(&[self.camera]));
+        let mut camera = self.camera;
+        let cluster_active = if self.cluster_requested && !self.staged_points.is_empty() {
+            if let Some(gpu) = res.clusters.as_ref() {
+                let lights = super::cluster::pack_lights(&self.staged_points);
+                queue.write_buffer(&gpu.buffers.lights, 0, bytemuck::cast_slice(&lights));
+                camera.cluster_params = [
+                    self.cluster_near,
+                    self.cluster_far,
+                    1.0,
+                    self.point_caster.map(|i| i as f32 + 1.0).unwrap_or(0.0),
+                ];
+                true
+            } else {
+                super::cluster::warn_unavailable(&self.id);
+                false
+            }
+        } else {
+            false
+        };
+        if !cluster_active {
+            camera.cluster_params = [self.cluster_near, self.cluster_far, 0.0, 0.0];
+        }
+        queue.write_buffer(&res.camera, 0, bytemuck::cast_slice(&[camera]));
         // The shaders' per-page resident levels: one write covers every
         // textured draw this frame (scene, material and particle paths).
         queue.write_buffer(&res.page_levels, 0, bytemuck::cast_slice(&self.page_levels));
@@ -8314,7 +8576,7 @@ impl SceneBatch {
                 bytemuck::cast_slice(&[self.material_uniform()]),
             );
         }
-        res.camera_mat = self.camera;
+        res.camera_mat = camera;
         res.point_faces = self
             .point_caster
             .and_then(|i| self.staged_points.get(i))
@@ -8504,21 +8766,140 @@ impl SceneBatch {
 /// agree on it, so it lives in one place.
 type SceneKey = (
     wgpu::TextureFormat,
-    u32,          // sample count
-    u32,          // layer size
-    u32,          // layers
-    u32,          // filter
-    u32,          // mip levels
-    u32,          // shadow map size
-    u32,          // cascade map size
-    u32,          // cascade count
-    u32,          // point shadow size
-    usize,        // skin slots
-    (bool, bool), // GPU capabilities: skinning, occlusion feed
+    u32,                // sample count
+    u32,                // layer size
+    u32,                // layers
+    u32,                // filter
+    u32,                // mip levels
+    u32,                // shadow map size
+    u32,                // cascade map size
+    u32,                // cascade count
+    u32,                // point shadow size
+    usize,              // skin slots
+    (bool, bool, bool), // GPU capabilities: skinning, occlusion feed, clusters
 );
+
+#[derive(Clone)]
+struct ClusterBuffers {
+    lights: wgpu::Buffer,
+    counts: wgpu::Buffer,
+    indices: wgpu::Buffer,
+}
+
+struct ClusterGpu {
+    buffers: ClusterBuffers,
+    clear: wgpu::ComputePipeline,
+    scatter: wgpu::ComputePipeline,
+    bind: wgpu::BindGroup,
+}
+
+impl ClusterGpu {
+    fn new(device: &wgpu::Device, camera: &wgpu::Buffer) -> Self {
+        use super::cluster::{
+            CLUSTER_COUNT, GpuClusterLight, MAX_CLUSTER_LIGHTS, MAX_LIGHTS_PER_CLUSTER,
+        };
+        let storage = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("repame_view3d_cluster_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                storage(1, true),
+                storage(2, false),
+                storage(3, false),
+            ],
+        });
+        let module = shader_compat::module(
+            device,
+            "repame_view3d_cluster",
+            super::cluster::scatter_wgsl(),
+        );
+        let pipe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("repame_view3d_cluster_pl"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let make = |entry: &'static str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipe_layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let buffers = ClusterBuffers {
+            lights: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("repame_view3d_cluster_lights"),
+                size: (MAX_CLUSTER_LIGHTS * size_of::<GpuClusterLight>()) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            counts: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("repame_view3d_cluster_counts"),
+                size: u64::from(CLUSTER_COUNT) * 4,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
+            indices: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("repame_view3d_cluster_indices"),
+                size: u64::from(CLUSTER_COUNT) * u64::from(MAX_LIGHTS_PER_CLUSTER) * 4,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
+        };
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("repame_view3d_cluster_bg"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: camera.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: buffers.lights.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: buffers.counts.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: buffers.indices.as_entire_binding(),
+                },
+            ],
+        });
+        Self {
+            buffers,
+            clear: make("clear"),
+            scatter: make("scatter"),
+            bind,
+        }
+    }
+}
 
 struct SceneEntry {
     key: SceneKey,
+    clusters: Option<ClusterGpu>,
     pipeline_depth: [wgpu::RenderPipeline; 3],
     pipeline_depth_only: [wgpu::RenderPipeline; 3],
     pipeline_flat: [wgpu::RenderPipeline; 3],
@@ -8746,6 +9127,9 @@ pub fn prepare_scene_with_id(
         /// [`Snapshot::occlusion_indirect`] is false then and the scene pass
         /// draws every range itself.
         occlusion_args: Option<wgpu::Buffer>,
+        cluster_clear: Option<wgpu::ComputePipeline>,
+        cluster_scatter: Option<wgpu::ComputePipeline>,
+        cluster_bind: Option<wgpu::BindGroup>,
     }
     // A frame with neither geometry nor particles still has to clear the
     // scene target: `ensure` leaves a matching target untouched, and `paint`
@@ -8984,6 +9368,9 @@ pub fn prepare_scene_with_id(
             occlusion_indirect: phase_two_ran,
             occlusion_candidates: res.occlusion_candidate_count,
             occlusion_args: res.occlusion.as_ref().map(|buffers| buffers.args.clone()),
+            cluster_clear: res.clusters.as_ref().map(|c| c.clear.clone()),
+            cluster_scatter: res.clusters.as_ref().map(|c| c.scatter.clone()),
+            cluster_bind: res.clusters.as_ref().map(|c| c.bind.clone()),
             probe_captures: res.probes.as_ref().map(|gpu| ProbeCaptureSet {
                 capture_bind: gpu.capture_bind.clone(),
                 probes: gpu
@@ -9019,6 +9406,30 @@ pub fn prepare_scene_with_id(
         .get_mut::<SceneResources>()
         .and_then(|all| all.batches.get_mut(id))
         .and_then(|res| res.profiler.take());
+    if snap.camera_mat.cluster_params[2] > 0.5
+        && let (Some(clear), Some(scatter), Some(bind)) = (
+            snap.cluster_clear.as_ref(),
+            snap.cluster_scatter.as_ref(),
+            snap.cluster_bind.as_ref(),
+        )
+    {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("repame_view3d_clusters"),
+            timestamp_writes: None,
+        });
+        pass.set_bind_group(0, bind, &[]);
+        pass.set_pipeline(clear);
+        pass.dispatch_workgroups(
+            super::cluster::CLUSTER_COUNT.div_ceil(super::cluster::WORKGROUP),
+            1,
+            1,
+        );
+        let lights = snap.camera_mat.point_params[0].max(0.0).round() as u32;
+        if lights > 0 {
+            pass.set_pipeline(scatter);
+            pass.dispatch_workgroups(lights.div_ceil(super::cluster::WORKGROUP), 1, 1);
+        }
+    }
     if snap.shadows_on {
         queue.write_buffer(
             &snap.shadow_camera_buf,
@@ -9188,6 +9599,8 @@ pub fn prepare_scene_with_id(
                 camera.shadow_params[1] = 0.0;
                 camera.cascade_params[1] = 0.0;
                 camera.point_params[1] = 0.0;
+                camera.cluster_params[2] = 0.0;
+                camera.cluster_params[3] = 0.0;
                 camera.probe_params = [[0.0; 4]; super::reflection::MAX_PROBES];
                 queue.write_buffer(face_camera, 0, bytemuck::cast_slice(&[camera]));
                 let layer = probe.cube.create_view(&wgpu::TextureViewDescriptor {
@@ -10277,32 +10690,62 @@ mod tests {
     #[test]
     fn every_generated_scene_shader_parses() {
         parses("SHADER_PREFIX", SHADER_PREFIX);
-        parses(
-            "scene_shader(supported)",
-            &scene_shader(GpuSkinning::Supported),
-        );
-        parses(
-            "scene_shader(unsupported)",
-            &scene_shader(GpuSkinning::Unsupported),
-        );
+        for clusters in [false, true] {
+            parses(
+                "scene_shader(supported)",
+                &scene_shader(GpuSkinning::Supported, clusters),
+            );
+            parses(
+                "scene_shader(unsupported)",
+                &scene_shader(GpuSkinning::Unsupported, clusters),
+            );
+            parses(
+                "gbuffer_shader(supported)",
+                &gbuffer_shader(GpuSkinning::Supported, clusters),
+            );
+            parses(
+                "gbuffer_shader(unsupported)",
+                &gbuffer_shader(GpuSkinning::Unsupported, clusters),
+            );
+            parses("deferred_shader", &deferred_shader(clusters));
+            let model =
+                crate::shading::material_fragment(&crate::material::ShadingModel::default())
+                    .expect("default model validates");
+            parses(
+                "material_fragment",
+                &(scene_prefix(GpuSkinning::Supported, clusters) + &model),
+            );
+            parses(
+                "material_fragment(unsupported)",
+                &(scene_prefix(GpuSkinning::Unsupported, clusters) + &model),
+            );
+        }
         let shadow_unsupported = shadow_depth_shader(GpuSkinning::Unsupported);
         parses("shadow_depth_shader(unsupported)", &shadow_unsupported);
         assert!(!shadow_unsupported.contains("morph_data"));
         assert!(!shadow_unsupported.contains("skin_palette"));
-        parses(
-            "gbuffer_shader(supported)",
-            &gbuffer_shader(GpuSkinning::Supported),
-        );
-        parses(
-            "gbuffer_shader(unsupported)",
-            &gbuffer_shader(GpuSkinning::Unsupported),
-        );
+        parses("cluster_scatter", &crate::cluster::scatter_wgsl());
         parses("FULLSCREEN_SHADER", FULLSCREEN_SHADER);
-        parses("DEFERRED_SHADER", DEFERRED_SHADER);
+        let deferred_legacy = deferred_shader(false);
+        let deferred_clusters = deferred_shader(true);
         assert!(GBUFFER_FS.contains("@location(3) emissive: vec4<f32>"));
-        assert!(DEFERRED_SHADER.contains("@group(0) @binding(5) var emissive_tex"));
-        assert!(DEFERRED_SHADER.contains("@group(1) @binding(0) var shadow_tex"));
-        assert!(DEFERRED_SHADER.contains("@group(1) @binding(10) var probe_smp"));
+        assert!(deferred_legacy.contains("@group(0) @binding(5) var emissive_tex"));
+        assert!(deferred_legacy.contains("@group(1) @binding(0) var shadow_tex"));
+        assert!(deferred_legacy.contains("@group(1) @binding(10) var probe_smp"));
+        assert!(
+            deferred_clusters
+                .contains("@group(0) @binding(6) var<storage, read> repame_cluster_lights")
+        );
+        assert!(
+            deferred_clusters
+                .contains("@group(0) @binding(8) var<storage, read> repame_cluster_indices")
+        );
+        let scene_clusters = scene_shader(GpuSkinning::Supported, true);
+        assert!(scene_clusters.contains("repame_cluster_at(world_pos)"));
+        assert!(
+            scene_clusters
+                .contains("@group(0) @binding(3) var<storage, read> repame_cluster_lights")
+        );
         parses("HIZ_WGSL", HIZ_WGSL);
         parses("HIZ_TEST_WGSL", HIZ_TEST_WGSL);
         // The dispatch stride is built from `HIZ_WORKGROUP` and the
@@ -10316,13 +10759,6 @@ mod tests {
         assert!(HIZ_WGSL.contains("fn tile_reduce("), "tile_reduce entry");
         assert!(HIZ_WGSL.contains("fn coarsen("), "coarsen entry");
         assert!(HIZ_TEST_WGSL.contains("fn hz_test("), "hz_test entry");
-        let model = crate::shading::material_fragment(&crate::material::ShadingModel::default())
-            .expect("default model validates");
-        parses("material_fragment", &(String::from(SHADER_PREFIX) + &model));
-        parses(
-            "material_fragment(unsupported)",
-            &(scene_prefix(GpuSkinning::Unsupported) + &model),
-        );
     }
 
     /// The scene-family shader selection: the supported form is the
@@ -10332,10 +10768,11 @@ mod tests {
     /// entry points and the camera binding 0.
     #[test]
     fn unsupported_shaders_drop_the_palette() {
-        let supported = scene_shader(GpuSkinning::Supported);
-        assert_eq!(supported, String::from(SHADER_PREFIX) + SHADER_LEGACY_FS);
+        let supported = scene_shader(GpuSkinning::Supported, false);
+        assert!(supported.starts_with(SHADER_PREFIX));
+        assert!(supported.ends_with(SHADER_LEGACY_FS));
         assert!(supported.contains("skin_palette.joints[base + slot]"));
-        let unsupported = scene_shader(GpuSkinning::Unsupported);
+        let unsupported = scene_shader(GpuSkinning::Unsupported, false);
         assert!(!unsupported.contains("skin_palette"), "{unsupported}");
         assert!(!unsupported.contains("SkinPalette"), "{unsupported}");
         assert!(unsupported.contains("fn vs_main("), "entry point stays");
@@ -10384,7 +10821,7 @@ mod tests {
 
     #[test]
     fn tonemap_curves_differ_on_highlights() {
-        let src = scene_shader(GpuSkinning::Supported);
+        let src = scene_shader(GpuSkinning::Supported, false);
         assert!(src.contains("repame_tonemap("), "both paths must share it");
         assert!(
             src.contains("repame_pbr_neutral("),
@@ -10404,7 +10841,7 @@ mod tests {
 
     #[test]
     fn reinhard_branch_is_the_unchanged_historical_curve() {
-        let src = scene_shader(GpuSkinning::Supported);
+        let src = scene_shader(GpuSkinning::Supported, false);
         let helper = src
             .split("fn repame_tonemap(")
             .nth(1)
@@ -14384,5 +14821,324 @@ mod tests {
         };
         assert!(near[0] > 200, "point lights the slab: {near:?}");
         assert!(far[0] < 20, "past-range point is dark: {far:?}");
+    }
+
+    fn cluster_rig(useful: super::super::shadow::PointLight) -> super::LightRig {
+        use super::super::shadow::PointLight;
+        let mut points = Vec::new();
+        for i in 0..crate::MAX_POINTS {
+            points.push(PointLight {
+                position: [i as f32 * 0.5, 8.0, 100.0],
+                color: [1.0, 1.0, 1.0],
+                intensity: 1000.0,
+                range: 1.0,
+                ..PointLight::default()
+            });
+        }
+        points.push(useful);
+        super::LightRig {
+            sun: super::SceneLight {
+                diffuse: 0.0,
+                ambient: [0.0, 0.0, 0.0],
+                ..super::SceneLight::default()
+            },
+            points,
+            ..super::LightRig::default()
+        }
+    }
+
+    #[test]
+    fn offscreen_clustered_point_lights_shade_more_than_eight() {
+        use repose_core::{Color, Rect, Scene, SceneNode};
+        use repose_render_wgpu::{Callback, WgpuCallback, offscreen::OffscreenRenderer};
+
+        use super::super::camera::OrbitCamera;
+        use super::super::shadow::PointLight;
+
+        struct ClusterScene {
+            cam: OrbitCamera,
+            group: MeshGroup,
+            rig: super::LightRig,
+        }
+
+        impl WgpuCallback for ClusterScene {
+            fn prepare(
+                &self,
+                device: &wgpu::Device,
+                queue: &wgpu::Queue,
+                encoder: &mut wgpu::CommandEncoder,
+                screen: &repose_render_wgpu::ScreenDescriptor,
+                resources: &mut repose_render_wgpu::CallbackResources,
+            ) -> Vec<wgpu::CommandBuffer> {
+                let mut batch = SceneBatch::with_id("test.cluster");
+                batch.set_camera(self.cam.view_proj(1.0));
+                batch.set_camera_pos(self.cam.eye().into());
+                batch.set_camera_forward(self.cam.forward().into());
+                batch.set_rig(
+                    &self.rig,
+                    self.cam.eye().into(),
+                    self.cam.view_matrix(),
+                    self.cam.view_proj(1.0).inverse(),
+                );
+                batch.push_group(&self.group);
+                batch.finish();
+                batch.ensure_resources(device, screen, resources);
+                batch.upload_all(device, queue, resources);
+                prepare_scene_with_id(
+                    "test.cluster",
+                    device,
+                    queue,
+                    encoder,
+                    screen,
+                    resources,
+                    64,
+                    64,
+                    [0.0, 0.0, 0.0, 1.0],
+                );
+                Vec::new()
+            }
+
+            fn paint(
+                &self,
+                _info: repose_core::PaintCallbackInfo,
+                rpass: &mut CallbackRenderPass<'_, '_>,
+                resources: &repose_render_wgpu::CallbackResources,
+            ) {
+                paint_scene_with_callback("test.cluster", rpass, resources);
+            }
+        }
+
+        let mut group = MeshGroup {
+            depth_test: true,
+            ..Default::default()
+        };
+        group.push_quad_lit(
+            [-10.0, 0.0, 10.0],
+            [10.0, 0.0, 10.0],
+            [10.0, 0.0, -10.0],
+            [-10.0, 0.0, -10.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 0.0],
+        );
+        let mut renderer = match OffscreenRenderer::new_blocking(64, 64, 1) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIP cluster test (no GPU): {e}");
+                return;
+            }
+        };
+        let scene = Scene {
+            clear_color: Color::from_rgba(0, 0, 0, 255),
+            nodes: vec![SceneNode::Callback {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 64.0,
+                    h: 64.0,
+                },
+                payload: Callback::new(ClusterScene {
+                    cam: OrbitCamera {
+                        target: glam::Vec3::ZERO,
+                        yaw: 0.0,
+                        pitch: 1.2,
+                        dist: 24.0,
+                        fov_y_deg: 30.0,
+                    },
+                    group,
+                    rig: cluster_rig(PointLight {
+                        position: [0.0, 8.0, 0.0],
+                        color: [1.0, 1.0, 1.0],
+                        intensity: 400.0,
+                        range: 60.0,
+                        ..PointLight::default()
+                    }),
+                }),
+            }],
+        };
+        let px = renderer
+            .render_rgba(&scene, Some([0.0, 0.0, 0.0, 1.0]))
+            .expect("offscreen render");
+        let i = ((32 * 64 + 32) * 4) as usize;
+        let center = [px[i], px[i + 1], px[i + 2], px[i + 3]];
+        assert!(
+            center[0] > 200 && center[1] > 200 && center[2] > 200,
+            "ninth light reaches the slab through its cluster: {center:?}"
+        );
+    }
+
+    #[test]
+    fn offscreen_deferred_clustered_lights_shade_more_than_eight() {
+        use repose_core::{Color, Rect, Scene, SceneNode};
+        use repose_render_wgpu::{Callback, WgpuCallback, offscreen::OffscreenRenderer};
+
+        use super::super::camera::OrbitCamera;
+        use super::super::pass::{RenderPass, RenderTarget, RenderTargetFormat, TargetSemantics};
+        use super::super::shadow::PointLight;
+
+        const SIZE: u32 = 32;
+
+        #[derive(Default)]
+        struct Captured {
+            device: Option<wgpu::Device>,
+            batch: Option<SceneBatch>,
+            buffer: Option<(wgpu::Buffer, u32, u32)>,
+        }
+
+        struct DeferredCluster {
+            cam: OrbitCamera,
+            group: MeshGroup,
+            rig: super::LightRig,
+            captured: std::sync::Arc<std::sync::Mutex<Captured>>,
+        }
+
+        impl WgpuCallback for DeferredCluster {
+            fn prepare(
+                &self,
+                device: &wgpu::Device,
+                queue: &wgpu::Queue,
+                encoder: &mut wgpu::CommandEncoder,
+                screen: &repose_render_wgpu::ScreenDescriptor,
+                resources: &mut repose_render_wgpu::CallbackResources,
+            ) -> Vec<wgpu::CommandBuffer> {
+                let mut batch = SceneBatch::with_id("test.deferred_cluster");
+                batch.set_camera(self.cam.view_proj(1.0));
+                batch.set_camera_pos(self.cam.eye().into());
+                batch.set_camera_forward(self.cam.forward().into());
+                batch.set_rig(
+                    &self.rig,
+                    self.cam.eye().into(),
+                    self.cam.view_matrix(),
+                    self.cam.view_proj(1.0).inverse(),
+                );
+                let gbuffer = RenderTarget::new(
+                    "gbuffer",
+                    SIZE,
+                    SIZE,
+                    RenderTargetFormat::Rgba16Float,
+                    TargetSemantics::Auxiliary,
+                )
+                .with_clear([0.0, 0.0, 0.0, 0.0]);
+                let lit = RenderTarget::new(
+                    "lit",
+                    SIZE,
+                    SIZE,
+                    RenderTargetFormat::Rgba8UnormSrgb,
+                    TargetSemantics::Auxiliary,
+                )
+                .with_clear([0.0, 0.0, 0.0, 1.0]);
+                batch
+                    .set_passes(&[
+                        RenderPass::gbuffer(gbuffer, Vec::new()),
+                        RenderPass::deferred("gbuffer", lit),
+                    ])
+                    .expect("valid gbuffer + deferred passes");
+                batch.push_group_for_pass(&self.group, 1);
+                batch.finish();
+                batch.ensure_resources(device, screen, resources);
+                batch.upload_all(device, queue, resources);
+                prepare_scene_with_id(
+                    "test.deferred_cluster",
+                    device,
+                    queue,
+                    encoder,
+                    screen,
+                    resources,
+                    SIZE,
+                    SIZE,
+                    [0.0, 0.0, 0.0, 1.0],
+                );
+                let readback = batch.encode_pass_readback(device, resources, "lit", encoder);
+                let mut captured = self.captured.lock().unwrap();
+                captured.device = Some(device.clone());
+                captured.batch = Some(batch);
+                captured.buffer = readback;
+                Vec::new()
+            }
+
+            fn paint(
+                &self,
+                _info: repose_core::PaintCallbackInfo,
+                rpass: &mut CallbackRenderPass<'_, '_>,
+                resources: &repose_render_wgpu::CallbackResources,
+            ) {
+                paint_scene_with_callback("test.deferred_cluster", rpass, resources);
+            }
+        }
+
+        let mut group = MeshGroup {
+            depth_test: true,
+            ..Default::default()
+        };
+        group.push_quad_lit(
+            [-5.0, 5.0, 5.0],
+            [5.0, 5.0, 5.0],
+            [5.0, 5.0, -5.0],
+            [-5.0, 5.0, -5.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 0.0],
+        );
+        let mut rig = cluster_rig(PointLight {
+            position: [2.0, 8.0, 2.0],
+            color: [1.0, 1.0, 1.0],
+            intensity: 400.0,
+            range: 40.0,
+            ..PointLight::default()
+        });
+        rig.sun = super::SceneLight {
+            diffuse: 0.0,
+            ambient: [0.0, 0.0, 0.0],
+            tonemap: TonemapMethod::None,
+            ..super::SceneLight::default()
+        };
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Captured::default()));
+        let mut renderer = match OffscreenRenderer::new_blocking(SIZE, SIZE, 1) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIP deferred cluster test (no GPU): {e}");
+                return;
+            }
+        };
+        let scene = Scene {
+            clear_color: Color::from_rgba(0, 0, 0, 255),
+            nodes: vec![SceneNode::Callback {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: SIZE as f32,
+                    h: SIZE as f32,
+                },
+                payload: Callback::new(DeferredCluster {
+                    cam: OrbitCamera {
+                        target: glam::Vec3::ZERO,
+                        yaw: 0.0,
+                        pitch: 0.9,
+                        dist: 30.0,
+                        fov_y_deg: 30.0,
+                    },
+                    group,
+                    rig,
+                    captured: captured.clone(),
+                }),
+            }],
+        };
+        renderer
+            .render_rgba(&scene, Some([0.0, 0.0, 0.0, 1.0]))
+            .expect("offscreen render");
+
+        let mut state = captured.lock().unwrap();
+        let (device, batch, (buffer, w, h)) = (
+            state.device.take().expect("device captured"),
+            state.batch.take().expect("batch captured"),
+            state.buffer.take().expect("readback encoded"),
+        );
+        let lit_px = batch
+            .map_pass_readback(&device, &buffer, w, h)
+            .expect("mapped deferred target");
+        let i = ((SIZE / 2 * SIZE + SIZE / 4) * 4) as usize;
+        let px = [lit_px[i], lit_px[i + 1], lit_px[i + 2], lit_px[i + 3]];
+        assert!(
+            px[0] > 30 && px[1] > 30 && px[2] > 30 && px[3] > 200,
+            "deferred clustered pass shades the ninth light: {px:?}"
+        );
     }
 }

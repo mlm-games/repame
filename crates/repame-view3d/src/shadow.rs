@@ -17,9 +17,10 @@ use super::camera::OPENGL_TO_WGPU;
 /// legacy single map) or 2.
 pub const MAX_CASCADES: usize = 4;
 
-/// Max point lights evaluated in the scene shader. Extra lights submitted
-/// on [`LightRig`](crate::LightRig) are dropped with a warning, brightest
-/// (highest color luminance times range) kept.
+/// Max point lights evaluated in the legacy scene shader. Past this, the
+/// clustered forward path ([`cluster`](crate::cluster)) handles thousands of
+/// lights where the device supports it; otherwise the brightest eight are
+/// kept.
 pub const MAX_POINTS: usize = 8;
 
 /// Max skinned joints per GPU draw. glTF files with more joints fall back

@@ -117,8 +117,10 @@ pub struct Frame3d {
     /// Full light rig: sun + points + cascades + cube caster. `None`
     /// (default) keeps the legacy `light`/`shadow` path exactly. `Some`
     /// routes through [`SceneBatch::set_rig`](crate::SceneBatch::set_rig):
-    /// the batch fits cascade slices from the frame camera and stages
-    /// the brightest [`MAX_POINTS`](crate::MAX_POINTS) points.
+    /// the batch fits cascade slices from the frame camera and stages up to
+    /// [`MAX_CLUSTER_LIGHTS`](crate::MAX_CLUSTER_LIGHTS) points (clustered
+    /// forward past [`MAX_POINTS`](crate::MAX_POINTS) where supported, else
+    /// the brightest [`MAX_POINTS`](crate::MAX_POINTS)).
     pub rig: Option<crate::LightRig>,
     /// GPU-skinned draws for the frame (bind mesh + sampled palette).
     /// Empty (default) disables the skin path; on a device without vertex
@@ -228,6 +230,12 @@ pub struct Frame3d {
     /// culling, since the hierarchical-Z test itself is host-side. Defaults
     /// to `None` (derive from the device).
     pub gpu_occlusion: Option<crate::GpuOcclusion>,
+    /// Clustered point-light capability, resolved like
+    /// [`gpu_occlusion`](Frame3d::gpu_occlusion) from the adapter's
+    /// downlevel flags (`COMPUTE_SHADERS` and `FRAGMENT_STORAGE`). On
+    /// unsupported devices point lights past [`MAX_POINTS`](crate::MAX_POINTS)
+    /// fall back to the brightest eight. Defaults to `None` (derive).
+    pub gpu_clusters: Option<crate::GpuClusters>,
     /// Enables the compute-side GPU pick path. Pointer events still emit
     /// their normal CPU-derived events; a `GpuPickHit` follows when the
     /// nearest-hit readback lands. Defaults to `false`.
@@ -268,6 +276,7 @@ impl Default for Frame3d {
             occlusion_feed: Some(crate::OcclusionFeedDesc::default()),
             viewport_px: [1600.0, 900.0],
             gpu_occlusion: None,
+            gpu_clusters: None,
             gpu_pick: false,
             gpu_pick_authoritative: false,
             pipeline_cache_app: None,
@@ -944,6 +953,19 @@ impl GpuViewport3d {
             })
             .unwrap_or(GpuOcclusion::Supported)
     }
+
+    fn effective_clusters(&self, resources: &CallbackResources) -> crate::GpuClusters {
+        self.input
+            .gpu_clusters
+            .or_else(|| {
+                resources
+                    .get::<wgpu::DownlevelCapabilities>()
+                    .map(|capabilities| {
+                        crate::GpuClusters::from_downlevel_flags(capabilities.flags)
+                    })
+            })
+            .unwrap_or(crate::GpuClusters::Supported)
+    }
 }
 
 impl WgpuCallback for GpuViewport3d {
@@ -1115,6 +1137,7 @@ impl WgpuCallback for GpuViewport3d {
         // nor an indirect draw.
         let gpu_occlusion = self.effective_occlusion(resources);
         batch.set_gpu_occlusion(gpu_occlusion);
+        batch.set_clusters(self.effective_clusters(resources));
         if !gpu_occlusion.is_supported()
             && self.input.occlusion.is_none()
             && self.input.occlusion_feed.is_some()

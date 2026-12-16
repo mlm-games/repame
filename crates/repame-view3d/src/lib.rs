@@ -43,6 +43,7 @@
 pub mod buffer_arena;
 pub mod camera;
 pub mod chunk;
+pub mod cluster;
 pub mod descriptor_table;
 pub mod gizmos;
 pub mod gltf;
@@ -82,6 +83,11 @@ pub use camera::{
     exp_decay_alpha, ray_aabb_entry, wrap_pi,
 };
 pub use chunk::{ChunkCache, ChunkDraw, ChunkEntry, validate_group};
+pub use cluster::{
+    CLUSTER_COUNT, GRID_X, GRID_Y, GRID_Z, GpuClusterLight, GpuClusters, MAX_CLUSTER_LIGHTS,
+    MAX_LIGHTS_PER_CLUSTER, cluster_at, cluster_coords_at, cluster_index, grid_xy_from_ndc,
+    light_cluster_range, slice_from_depth,
+};
 pub use descriptor_table::{
     DEFAULT_PROBE_LIMIT, DescriptorTable, DescriptorTableError, FALLBACK_INDEX, fnv1a64,
 };

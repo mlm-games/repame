@@ -208,7 +208,9 @@ pub fn material_fragment(model: &ShadingModel) -> Result<String, ShadingError> {
     body.push_str("        let v = normalize(camera.cam_pos - in.world_pos);\n");
     body.push_str("        let ndl = max(dot(n, camera.light_dir), 0.0);\n");
     body.push_str("        let probe = repame_probe(in.world_pos, n, v, in.color, in.metallic, in.roughness);\n");
-    body.push_str("        lit_in = vec4<f32>(in.color * (camera.ambient + camera.light_color * ndl * camera.diffuse) + probe, in.alpha);\n");
+    body.push_str("        let point_spec_pow = mix(256.0, 8.0, clamp(in.roughness, 0.0, 1.0));\n");
+    body.push_str("        let points = repame_point_accum(in.world_pos, n, v, in.color, in.metallic, in.roughness, in.lit_flag, point_spec_pow);\n");
+    body.push_str("        lit_in = vec4<f32>(in.color * (camera.ambient + camera.light_color * ndl * camera.diffuse) + probe + points, in.alpha);\n");
     body.push_str("    }\n");
     for line in wgsl_program(model).lines() {
         if !line.trim().is_empty() {

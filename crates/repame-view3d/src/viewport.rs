@@ -1494,13 +1494,12 @@ mod tests {
         };
         assert!((base.camera_pose().0 - base.cam.eye()).length() < 1e-4);
         assert!((base.camera_pose().1 - base.cam.forward()).length() < 1e-4);
-        assert_eq!(
-            frame.shadow_center(eye, forward),
-            (eye + forward * frame.cam.dist).into()
-        );
+        let expected_center: [f32; 3] = (eye + forward * frame.cam.dist).into();
+        let base_center: [f32; 3] = base.cam.target.into();
+        assert_eq!(frame.shadow_center(eye, forward), expected_center);
         assert_eq!(
             base.shadow_center(base.cam.eye(), base.cam.forward()),
-            base.cam.target.into()
+            base_center
         );
 
         let broken = Frame3d {

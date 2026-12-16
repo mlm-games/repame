@@ -256,11 +256,14 @@ fn to_vec(p: Vec3) -> rapier3d::math::Vector {
 }
 
 fn to_quat(q: Quat) -> rapier3d::math::Rotation {
-    q.normalize()
+    // Rapier's rotation is its glamx fork's Quat, a different glam version
+    // than this workspace's; convert by components like `to_vec`.
+    rapier3d::glamx::Quat::from_xyzw(q.x, q.y, q.z, q.w).normalize()
 }
 
 fn from_quat(r: &rapier3d::math::Rotation) -> Quat {
-    r.normalize()
+    let n = r.normalize();
+    Quat::from_xyzw(n.x, n.y, n.z, n.w)
 }
 
 fn spawn_bodies(mut world: ResMut<RapierWorld3d>, mut bodies: Query<(Entity, &RapierBody3d)>) {

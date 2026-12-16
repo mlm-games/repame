@@ -344,15 +344,23 @@ impl Frame3d {
 
     /// Resolves the frame's post-process settings: the frame's own
     /// [`post`](Frame3d::post), with the camera attributes' DOF folded in when
-    /// the post block left it unset.
+    /// the post block left it unset. Camera DOF alone enables the chain.
     pub fn resolved_post(&self) -> Option<crate::PostProcess> {
-        let mut post = self.post?;
-        if post.dof.is_none()
-            && let Some(dof) = self.attributes.and_then(|attributes| attributes.dof)
-        {
-            post.dof = Some(dof);
+        let attribute_dof = self.attributes.and_then(|attributes| attributes.dof);
+        match self.post {
+            Some(mut post) => {
+                if post.dof.is_none()
+                    && let Some(dof) = attribute_dof
+                {
+                    post.dof = Some(dof);
+                }
+                Some(post)
+            }
+            None => attribute_dof.map(|dof| crate::PostProcess {
+                dof: Some(dof),
+                ..Default::default()
+            }),
         }
-        Some(post)
     }
 
     /// Expands `gizmos` into the frame's overlay channel using `eye` as the
@@ -1387,6 +1395,45 @@ mod tests {
             base.view_proj(16.0 / 9.0),
             same.view_proj(16.0 / 9.0),
             "the camera's own view matrix must reproduce the default"
+        );
+    }
+
+    #[test]
+    fn camera_attributes_dof_enables_post_chain() {
+        let mut attributes = crate::CameraAttributes::default();
+        attributes.dof = Some(crate::DofSettings {
+            focus_distance: 12.0,
+            ..crate::DofSettings::default()
+        });
+        let frame = Frame3d {
+            attributes: Some(attributes),
+            ..Frame3d::default()
+        };
+        assert_eq!(
+            frame
+                .resolved_post()
+                .and_then(|post| post.dof)
+                .map(|dof| dof.focus_distance),
+            Some(12.0)
+        );
+
+        let explicit = Frame3d {
+            attributes: Some(attributes),
+            post: Some(crate::PostProcess {
+                dof: Some(crate::DofSettings {
+                    focus_distance: 42.0,
+                    ..crate::DofSettings::default()
+                }),
+                ..Default::default()
+            }),
+            ..Frame3d::default()
+        };
+        assert_eq!(
+            explicit
+                .resolved_post()
+                .and_then(|post| post.dof)
+                .map(|dof| dof.focus_distance),
+            Some(42.0)
         );
     }
 

@@ -10687,6 +10687,21 @@ mod tests {
         }
     }
 
+    fn validates(label: &str, src: &str) {
+        let module = match naga::front::wgsl::parse_str(src) {
+            Ok(module) => module,
+            Err(e) => panic!("{label} does not parse: {e:?}"),
+        };
+        if let Err(e) = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        {
+            panic!("{label} does not validate: {e:?}");
+        }
+    }
+
     #[test]
     fn every_generated_scene_shader_parses() {
         parses("SHADER_PREFIX", SHADER_PREFIX);
@@ -10745,6 +10760,21 @@ mod tests {
         assert!(
             scene_clusters
                 .contains("@group(0) @binding(3) var<storage, read> repame_cluster_lights")
+        );
+        validates("cluster_scatter", &crate::cluster::scatter_wgsl());
+        validates("scene_shader(clusters)", &scene_clusters);
+        validates(
+            "scene_shader(legacy)",
+            &scene_shader(GpuSkinning::Supported, false),
+        );
+        validates("deferred_shader(clusters)", &deferred_clusters);
+        validates("deferred_shader(legacy)", &deferred_legacy);
+        let default_material =
+            crate::shading::material_fragment(&crate::material::ShadingModel::default())
+                .expect("default model validates");
+        validates(
+            "material_fragment(clusters)",
+            &(scene_prefix(GpuSkinning::Supported, true) + &default_material),
         );
         parses("HIZ_WGSL", HIZ_WGSL);
         parses("HIZ_TEST_WGSL", HIZ_TEST_WGSL);

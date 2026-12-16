@@ -9738,9 +9738,9 @@ pub fn prepare_scene_with_id(
     // Reflection probes capture before the scene pass, so the frame's
     // materials sample this frame's cube. Each face is the frame's opaque
     // depth-tested geometry replayed with a camera at the probe point and
-    // the probe's own face view-projection; fog, shadows, cascades and the
-    // probes themselves are switched off in that camera, so the cube holds
-    // lit albedo rather than one camera's post state.
+    // the probe's own face view-projection; camera fog, shadows, cascades
+    // and the probes themselves are switched off in that camera, so the cube
+    // holds lit albedo rather than one camera's post state.
     if let Some(captures) = snap.probe_captures.as_ref() {
         for probe in &captures.probes {
             for face in 0..6 {

@@ -928,7 +928,7 @@ fn motion_blur(uv: vec2<f32>) -> vec3<f32> {
         if (i >= n) {
             break;
         }
-        let t = f32(i) / f32(max(n - 1, 1)) - 0.5;
+        let t = select(0.0, f32(i) / f32(max(n - 1, 1)) - 0.5, n > 1);
         acc = acc + src(uv - vel * post.texel.xy * t);
         wsum = wsum + 1.0;
     }

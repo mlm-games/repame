@@ -482,28 +482,12 @@ impl PointLight {
     /// degenerate here; the `None` case is a non-finite position.
     /// Returns `None` when the position is non-finite.
     pub fn cube_faces(&self) -> Option<[[[f32; 4]; 4]; 6]> {
-        use glam::camera::rh::proj::opengl::perspective as perspective_gl;
         let range = self.clamped_range();
         let pos = Vec3::from(self.position);
         if !pos.is_finite() {
             return None;
         }
-        let proj = OPENGL_TO_WGPU * perspective_gl(std::f32::consts::FRAC_PI_2, 1.0, 0.05, range);
-        let faces = [
-            (Vec3::X, Vec3::NEG_Y),
-            (Vec3::NEG_X, Vec3::NEG_Y),
-            (Vec3::Y, Vec3::NEG_Z),
-            (Vec3::NEG_Y, Vec3::Z),
-            (Vec3::Z, Vec3::NEG_Y),
-            (Vec3::NEG_Z, Vec3::NEG_Y),
-        ];
-        let mut out = [[[0.0f32; 4]; 4]; 6];
-        for (i, (fwd, up)) in faces.iter().enumerate() {
-            let view = glam::camera::rh::view::look_at_mat4(pos, pos + *fwd, *up);
-            let vp = (proj * view).to_cols_array_2d();
-            out[i] = vp;
-        }
-        Some(out)
+        Some(super::camera::cube_face_view_projs(pos, 0.05, range))
     }
 
     /// Dominant-axis face index for a fragment-to-light vector (matches

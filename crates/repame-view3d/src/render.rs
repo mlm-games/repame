@@ -2910,10 +2910,27 @@ fn make_deferred_pipeline(
     })
 }
 
+fn cull_face(mode: super::mesh::CullMode) -> Option<wgpu::Face> {
+    match mode {
+        super::mesh::CullMode::Back => Some(wgpu::Face::Back),
+        super::mesh::CullMode::Front => Some(wgpu::Face::Front),
+        super::mesh::CullMode::None => None,
+    }
+}
+
+fn mirrored_cull(mode: super::mesh::CullMode) -> super::mesh::CullMode {
+    match mode {
+        super::mesh::CullMode::Back => super::mesh::CullMode::Front,
+        super::mesh::CullMode::Front => super::mesh::CullMode::Back,
+        super::mesh::CullMode::None => super::mesh::CullMode::None,
+    }
+}
+
 /// GPU state for one lowered material program.
 struct MaterialPipelines {
     key: u64,
     depth: wgpu::RenderPipeline,
+    depth_probe: wgpu::RenderPipeline,
     flat: wgpu::RenderPipeline,
     transparent: wgpu::RenderPipeline,
     transparent_flat: wgpu::RenderPipeline,
@@ -4634,7 +4651,10 @@ impl SceneBatch {
                 opaque_source.to_string(),
             );
             let buffers = [Some(self.vertex_buffer_layout())];
-            let pipeline = |module: &wgpu::ShaderModule, depth_test: bool, transparent: bool| {
+            let pipeline = |module: &wgpu::ShaderModule,
+                            depth_test: bool,
+                            transparent: bool,
+                            cull: super::mesh::CullMode| {
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("repame_view3d_material_pipeline"),
                     layout: Some(&layout),
@@ -4661,11 +4681,7 @@ impl SceneBatch {
                     primitive: wgpu::PrimitiveState {
                         topology: wgpu::PrimitiveTopology::TriangleList,
                         front_face: wgpu::FrontFace::Ccw,
-                        cull_mode: match entry.model.cull_mode {
-                            super::mesh::CullMode::Back => Some(wgpu::Face::Back),
-                            super::mesh::CullMode::Front => Some(wgpu::Face::Front),
-                            super::mesh::CullMode::None => None,
-                        },
+                        cull_mode: cull_face(cull),
                         ..Default::default()
                     },
                     depth_stencil: Some(wgpu::DepthStencilState {
@@ -4734,11 +4750,7 @@ impl SceneBatch {
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
                     front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: match entry.model.cull_mode {
-                        super::mesh::CullMode::Back => Some(wgpu::Face::Back),
-                        super::mesh::CullMode::Front => Some(wgpu::Face::Front),
-                        super::mesh::CullMode::None => None,
-                    },
+                    cull_mode: cull_face(entry.model.cull_mode),
                     ..Default::default()
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
@@ -4766,11 +4778,13 @@ impl SceneBatch {
                 multiview_mask: None,
                 cache: res.pipeline_cache.as_ref(),
             });
+            let cull = entry.model.cull_mode;
             built.push(MaterialPipelines {
-                depth: pipeline(&opaque_module, true, false),
-                flat: pipeline(&opaque_module, false, false),
-                transparent: pipeline(&module, true, true),
-                transparent_flat: pipeline(&module, false, true),
+                depth: pipeline(&opaque_module, true, false, cull),
+                depth_probe: pipeline(&opaque_module, true, false, mirrored_cull(cull)),
+                flat: pipeline(&opaque_module, false, false, cull),
+                transparent: pipeline(&module, true, true, cull),
+                transparent_flat: pipeline(&module, false, true, cull),
                 gbuffer,
                 buffer,
                 bind,
@@ -9417,6 +9431,7 @@ pub fn prepare_scene_with_id(
                 .map(|pipes| MaterialPipelines {
                     key: pipes.key,
                     depth: pipes.depth.clone(),
+                    depth_probe: pipes.depth_probe.clone(),
                     flat: pipes.flat.clone(),
                     transparent: pipes.transparent.clone(),
                     transparent_flat: pipes.transparent_flat.clone(),
@@ -9825,8 +9840,8 @@ pub fn prepare_scene_with_id(
                         bound_material = Some(r.material);
                     }
                     pass.set_pipeline(match program {
-                        Some(pipes) => &pipes.depth,
-                        None => &snap.pipeline_depth[r.cull_mode.index()],
+                        Some(pipes) => &pipes.depth_probe,
+                        None => &snap.pipeline_depth[mirrored_cull(r.cull_mode).index()],
                     });
                     pass.draw_indexed(r.index_start..r.index_end, 0, 0..1);
                 }
@@ -10671,25 +10686,15 @@ struct ProbeCaptureSet {
 /// Six 90-degree face view-projections (and their forward axes) for a cube
 /// capture at `position` covering `range` world units.
 fn probe_face_matrices(position: [f32; 3], range: f32) -> ([[[f32; 4]; 4]; 6], [[f32; 3]; 6]) {
-    use glam::camera::rh::proj::opengl::perspective as perspective_gl;
-    let proj = crate::camera::OPENGL_TO_WGPU
-        * perspective_gl(std::f32::consts::FRAC_PI_2, 1.0, 0.05, range.max(0.1));
-    let pos = glam::Vec3::from(position);
-    let faces = [
-        (glam::Vec3::X, glam::Vec3::NEG_Y),
-        (glam::Vec3::NEG_X, glam::Vec3::NEG_Y),
-        (glam::Vec3::Y, glam::Vec3::NEG_Z),
-        (glam::Vec3::NEG_Y, glam::Vec3::Z),
-        (glam::Vec3::Z, glam::Vec3::NEG_Y),
-        (glam::Vec3::NEG_Z, glam::Vec3::NEG_Y),
+    let vps = crate::camera::cube_face_view_projs(glam::Vec3::from(position), 0.05, range.max(0.1));
+    let dirs = [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
     ];
-    let mut vps = [[[0.0f32; 4]; 4]; 6];
-    let mut dirs = [[0.0f32; 3]; 6];
-    for (i, (forward, up)) in faces.iter().enumerate() {
-        let view = glam::camera::rh::view::look_at_mat4(pos, pos + *forward, *up);
-        vps[i] = (proj * view).to_cols_array_2d();
-        dirs[i] = (*forward).into();
-    }
     (vps, dirs)
 }
 
@@ -11089,6 +11094,51 @@ mod tests {
         assert!(!probe_cube_skips_tonemap(
             wgpu::TextureFormat::Bgra8UnormSrgb
         ));
+    }
+
+    #[test]
+    fn probe_faces_match_cubemap_orientation() {
+        let origin = glam::Vec3::new(1.0, 2.0, 3.0);
+        let (faces, dirs) = probe_face_matrices(origin.into(), 20.0);
+        assert_eq!(
+            dirs,
+            [
+                [1.0, 0.0, 0.0],
+                [-1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, -1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, -1.0],
+            ]
+        );
+        for (face, vp) in faces.iter().enumerate() {
+            let inv = glam::Mat4::from_cols_array_2d(vp).inverse();
+            let (u, v) = (0.75, -0.5);
+            let world = inv * glam::Vec4::new(u, -v, 0.5, 1.0);
+            let world = world.truncate() / world.w;
+            let ray = (world - origin).normalize();
+            let expected = match face {
+                0 => glam::Vec3::new(1.0, -v, -u),
+                1 => glam::Vec3::new(-1.0, -v, u),
+                2 => glam::Vec3::new(u, 1.0, v),
+                3 => glam::Vec3::new(u, -1.0, -v),
+                4 => glam::Vec3::new(u, -v, 1.0),
+                _ => glam::Vec3::new(-u, -v, -1.0),
+            }
+            .normalize();
+            assert!(
+                (ray - expected).length() < 1e-4,
+                "face {face}: {ray:?} != {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mirrored_cull_swaps_faces_for_probe_capture() {
+        use super::super::mesh::CullMode;
+        assert_eq!(mirrored_cull(CullMode::Back), CullMode::Front);
+        assert_eq!(mirrored_cull(CullMode::Front), CullMode::Back);
+        assert_eq!(mirrored_cull(CullMode::None), CullMode::None);
     }
 
     #[test]

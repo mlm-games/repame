@@ -13,6 +13,29 @@ pub const OPENGL_TO_WGPU: Mat4 = Mat4::from_cols(
     glam::Vec4::new(0.0, 0.0, 0.5, 1.0),
 );
 
+/// View-projections for the six WebGPU cube-map faces (+X, -X, +Y, -Y, +Z,
+/// -Z). Cube-map sampling is left-handed when viewed from inside, so the
+/// faces use left-handed cameras to land upright in each layer.
+pub(crate) fn cube_face_view_projs(position: Vec3, near: f32, far: f32) -> [[[f32; 4]; 4]; 6] {
+    use glam::camera::lh::proj::opengl::perspective as perspective_lh;
+    use glam::camera::lh::view::look_at_mat4 as look_at_lh;
+    let proj = OPENGL_TO_WGPU * perspective_lh(std::f32::consts::FRAC_PI_2, 1.0, near, far);
+    let faces = [
+        (Vec3::X, Vec3::Y),
+        (Vec3::NEG_X, Vec3::Y),
+        (Vec3::Y, Vec3::NEG_Z),
+        (Vec3::NEG_Y, Vec3::Z),
+        (Vec3::Z, Vec3::Y),
+        (Vec3::NEG_Z, Vec3::Y),
+    ];
+    let mut out = [[[0.0f32; 4]; 4]; 6];
+    for (i, (forward, up)) in faces.iter().enumerate() {
+        let view = look_at_lh(position, position + *forward, *up);
+        out[i] = (proj * view).to_cols_array_2d();
+    }
+    out
+}
+
 /// Near plane. Matches [`OrbitCamera::proj_matrix`].
 pub const NEAR: f32 = 0.5;
 
@@ -824,5 +847,32 @@ mod tests {
             dof: None,
         };
         assert_eq!(bad.exposure_value(), 1.0);
+    }
+
+    #[test]
+    fn cube_faces_match_webgpu_sampling_orientation() {
+        let origin = Vec3::new(1.0, 2.0, 3.0);
+        let faces = cube_face_view_projs(origin, 0.1, 50.0);
+        for (face, vp) in faces.iter().enumerate() {
+            let inv = Mat4::from_cols_array_2d(vp).inverse();
+            for (u, v) in [(-0.8, -0.8), (0.8, -0.8), (-0.8, 0.8), (0.8, 0.8)] {
+                let world = inv * glam::Vec4::new(u, -v, 0.5, 1.0);
+                let world = world.truncate() / world.w;
+                let ray = (world - origin).normalize();
+                let expected = match face {
+                    0 => Vec3::new(1.0, -v, -u),
+                    1 => Vec3::new(-1.0, -v, u),
+                    2 => Vec3::new(u, 1.0, v),
+                    3 => Vec3::new(u, -1.0, -v),
+                    4 => Vec3::new(u, -v, 1.0),
+                    _ => Vec3::new(-u, -v, -1.0),
+                }
+                .normalize();
+                assert!(
+                    (ray - expected).length() < 1e-4,
+                    "face {face} at ({u}, {v}): {ray:?} != {expected:?}"
+                );
+            }
+        }
     }
 }

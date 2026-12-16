@@ -11041,7 +11041,7 @@ mod tests {
             cam.view_proj(1.0).inverse(),
         );
         assert_eq!(batch.point_caster, Some(2));
-        assert_eq!(batch.legacy_caster_slot, Some(6));
+        assert_eq!(batch.legacy_caster_slot, Some(7));
         assert_eq!(batch.point_count(), 10);
 
         let rig = LightRig {

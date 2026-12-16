@@ -1031,7 +1031,7 @@ pub fn segment_box(
             std::mem::swap(&mut t0, &mut t1);
             s = 1.0;
         }
-        if t0 > t_min {
+        if t0 >= t_min {
             t_min = t0;
             axis = Some(a as u32);
             sign = s;
@@ -1057,6 +1057,9 @@ pub fn segment_voxels(
     end: [f32; 3],
     field: &ParticleVoxels,
 ) -> Option<([f32; 3], f32)> {
+    if !field.cell.is_finite() || field.cell <= 0.0 || field.dims.iter().any(|d| *d == 0) {
+        return None;
+    }
     let inv = 1.0 / field.cell;
     let to_grid = |p: [f32; 3]| {
         [
@@ -1075,7 +1078,7 @@ pub fn segment_voxels(
         let da = d[a];
         let di = field.dims[a] as f32;
         if da.abs() < 1e-12 {
-            if g0[a] < 0.0 || g0[a] > di {
+            if g0[a] < 0.0 || g0[a] >= di {
                 return None;
             }
             continue;
@@ -1093,7 +1096,7 @@ pub fn segment_voxels(
             entry_axis = Some(a);
         }
         t_exit = t_exit.min(t1);
-        if t_enter > t_exit {
+        if t_enter >= t_exit {
             return None;
         }
     }
@@ -1629,7 +1632,7 @@ fn segment_box(p0: vec3<f32>, p1: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> ve
             t1 = tmp;
             s = 1.0;
         }
-        if (t0 > t_min) {
+        if (t0 >= t_min) {
             t_min = t0;
             axis = f32(a);
             sign = s;
@@ -1679,7 +1682,7 @@ fn collide_voxels(p0: vec3<f32>, p1: vec3<f32>, v: vec3<f32>, bounce: f32) -> Hi
     let origin = colliders.voxel_origin.xyz;
     let cell = colliders.voxel_origin.w;
     let dims = colliders.voxel_dims.xyz;
-    if (cell <= 0.0 || dims.x == 0u || dims.y == 0u || dims.z == 0u) {
+    if cell <= 0.0 || dims.x == 0u || dims.y == 0u || dims.z == 0u {
         return out;
     }
     let inv = 1.0 / cell;
@@ -1693,7 +1696,7 @@ fn collide_voxels(p0: vec3<f32>, p1: vec3<f32>, v: vec3<f32>, bounce: f32) -> Hi
         let da = d[a];
         let di = f32(dims[a]);
         if (abs(da) < 1e-12) {
-            if (g0[a] < 0.0 || g0[a] > di) {
+            if (g0[a] < 0.0 || g0[a] >= di) {
                 return out;
             }
             continue;
@@ -1713,7 +1716,7 @@ fn collide_voxels(p0: vec3<f32>, p1: vec3<f32>, v: vec3<f32>, bounce: f32) -> Hi
             entry_axis = i32(a);
         }
         t_exit = min(t_exit, t1);
-        if (t_enter > t_exit) {
+        if (t_enter >= t_exit) {
             return out;
         }
     }
@@ -2323,6 +2326,9 @@ mod tests {
         assert!(segment_box([0.0, 0.0, -5.0], [0.0, 0.0, 5.0], [-1.0; 3], [1.0; 3]).is_some());
         // Starting inside has no entry face and matches the shader's miss.
         assert!(segment_box([0.0; 3], [0.5; 3], [-1.0; 3], [1.0; 3]).is_none());
+        let face = segment_box([-1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [-1.0; 3], [1.0; 3])
+            .expect("starts on a face moving inward");
+        assert_eq!(face, ([-1.0, 0.0, 0.0], 0.0, 0));
     }
 
     /// The voxel march stops at the first solid cell and reports the face it
@@ -2339,7 +2345,7 @@ mod tests {
         let hit =
             segment_voxels([0.5, 0.5, 0.5], [3.5, 0.5, 0.5], &field).expect("hits the solid cell");
         assert_eq!(hit.0, [-1.0, 0.0, 0.0], "entered the -x face");
-        // The x = 1 boundary is one third of the way into the segment.
+        // The x = 1 boundary is one sixth of the way into the segment.
         assert!(
             (hit.1 - 1.0 / 6.0).abs() < 1e-5,
             "at the x = 1 boundary: {}",
@@ -2357,6 +2363,16 @@ mod tests {
             segment_voxels([1.5, 0.5, 0.5], [3.5, 0.5, 0.5], &field).expect("starts solid");
         assert_eq!(embedded, ([-1.0, 0.0, 0.0], 0.0));
         assert!(segment_voxels([-5.0, 5.0, 0.5], [5.0, 5.0, 0.5], &field).is_none());
+        field.set_cells(vec![0, 0, 0, 1]);
+        assert!(segment_voxels([4.0, 0.5, 0.5], [5.0, 0.5, 0.5], &field).is_none());
+        let empty = ParticleVoxels {
+            origin: [0.0; 3],
+            cell: 1.0,
+            dims: [0, 1, 1],
+            cells: Vec::new(),
+            revision: 0,
+        };
+        assert!(segment_voxels([0.0; 3], [1.0; 3], &empty).is_none());
         // All air: the segment exits without a hit.
         field.set_cells(vec![0, 0, 0, 0]);
         assert!(segment_voxels([0.5, 0.5, 0.5], [3.5, 0.5, 0.5], &field).is_none());

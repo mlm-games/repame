@@ -231,54 +231,8 @@ pub(crate) fn pack_lights(points: &[super::shadow::PointLight]) -> Vec<GpuCluste
 }
 
 pub fn scatter_wgsl() -> String {
-    format!(
+    let body = format!(
         r#"
-struct Camera {{
-    view_proj: mat4x4<f32>,
-    light_dir: vec3<f32>,
-    _pad0: f32,
-    light_color: vec3<f32>,
-    diffuse: f32,
-    ambient: vec3<f32>,
-    _pad1: f32,
-    fog: vec4<f32>,
-    fog_range: vec4<f32>,
-    cam_pos: vec3<f32>,
-    _pad2: f32,
-    cam_forward: vec3<f32>,
-    _pad3: f32,
-    shadow_vp: mat4x4<f32>,
-    shadow_params: vec4<f32>,
-    shadow_texel: vec4<f32>,
-    cascade_vp0: mat4x4<f32>,
-    cascade_vp1: mat4x4<f32>,
-    cascade_vp2: mat4x4<f32>,
-    cascade_vp3: mat4x4<f32>,
-    cascade_splits: vec4<f32>,
-    cascade_params: vec4<f32>,
-    point_pos0: vec4<f32>,
-    point_pos1: vec4<f32>,
-    point_col0: vec4<f32>,
-    point_col1: vec4<f32>,
-    point_pos2: vec4<f32>,
-    point_pos3: vec4<f32>,
-    point_col2: vec4<f32>,
-    point_col3: vec4<f32>,
-    point_pos4: vec4<f32>,
-    point_pos5: vec4<f32>,
-    point_col4: vec4<f32>,
-    point_col5: vec4<f32>,
-    point_pos6: vec4<f32>,
-    point_pos7: vec4<f32>,
-    point_col6: vec4<f32>,
-    point_col7: vec4<f32>,
-    point_params: vec4<f32>,
-    probe_pos: array<vec4<f32>, 4>,
-    probe_params: array<vec4<f32>, 4>,
-    cluster_params: vec4<f32>,
-    render_params: vec4<f32>,
-}};
-
 struct ClusterLight {{
     pos_range: vec4<f32>,
     color_intensity: vec4<f32>,
@@ -392,7 +346,8 @@ fn scatter(@builtin(global_invocation_id) gid: vec3<u32>) {{
         cluster_count = CLUSTER_COUNT,
         max_per_cluster = MAX_LIGHTS_PER_CLUSTER,
         workgroup = WORKGROUP,
-    )
+    );
+    format!("{}{}", camera_struct_wgsl!(), body)
 }
 
 /// Cluster storage bindings and lookup helpers for a fragment shader module.

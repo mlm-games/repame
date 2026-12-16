@@ -788,7 +788,8 @@ pub fn fxaa_direction(nw: f32, ne: f32, sw: f32, se: f32) -> [f32; 2] {
 
 /// Fullscreen post-process shader: one module with a `mode` switch, sampling a
 /// source and an optional auxiliary target.
-pub const POST_WGSL: &str = r#"
+pub const POST_WGSL: &str = concat!(
+    r#"
 struct PostParams {
     params: vec4<f32>,
     params2: vec4<f32>,
@@ -1018,48 +1019,9 @@ fn fxaa(uv: vec2<f32>) -> vec3<f32> {    let t = post.texel.xy;
     return rgbB;
 }
 
-fn repame_pbr_neutral(c: vec3<f32>) -> vec3<f32> {
-    let start_compression = 0.8 - 0.04;
-    let desaturation = 0.15;
-    var color = c;
-    let x = min(color.r, min(color.g, color.b));
-    let offset = select(0.04, x - 6.25 * x * x, x < 0.08);
-    color = color - vec3<f32>(offset);
-    let peak = max(color.r, max(color.g, color.b));
-    if (peak < start_compression) {
-        return color;
-    }
-    let d = 1.0 - start_compression;
-    let new_peak = 1.0 - d * d / (peak + d - start_compression);
-    color = color * (new_peak / peak);
-    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
-    return mix(color, vec3<f32>(new_peak), g);
-}
-
-fn repame_aces(x: vec3<f32>) -> vec3<f32> {
-    let a = 2.51;
-    let b = 0.03;
-    let c = 2.43;
-    let d = 0.59;
-    let e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-fn repame_tonemap_post(c: vec3<f32>, exposure: f32, method: f32) -> vec3<f32> {
-    let m = i32(round(method));
-    if (m == 0) {
-        return c;
-    }
-    if (m == 2) {
-        return repame_pbr_neutral(c * exposure);
-    }
-    let reinhard = (c * exposure) / (c * (exposure - 1.0) + vec3<f32>(1.0));
-    if (m == 3) {
-        return repame_aces(c * exposure);
-    }
-    return reinhard;
-}
-
+"#,
+    tonemap_wgsl!(),
+    r#"
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let mode = post.stage.x;
@@ -1089,11 +1051,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     } else if (mode < 8.5) {
         rgb = volumetric_fog(in.uv);
     } else {
-        rgb = repame_tonemap_post(rgb, post.params.x, post.params.y);
+        rgb = repame_tonemap(rgb, post.params.x, post.params.y);
     }
     return vec4<f32>(rgb, 1.0);
 }
-"#;
+"#
+);
 
 /// Depth + camera velocity shader: the scene's own vertex layout, replayed to
 /// write `(view_depth, velocity.x, velocity.y, 1)`.
@@ -1367,7 +1330,7 @@ mod tests {
     fn post_shaders_parse() {
         parses("POST_WGSL", POST_WGSL);
         validates("POST_WGSL", POST_WGSL);
-        assert!(POST_WGSL.contains("repame_tonemap_post("));
+        assert!(POST_WGSL.contains("repame_tonemap("));
         assert!(POST_WGSL.contains("mode < 8.5"));
         parses("DEPTH_VELOCITY_WGSL", DEPTH_VELOCITY_WGSL);
         parses(

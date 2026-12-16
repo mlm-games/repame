@@ -4,106 +4,10 @@
 //! Texture array is fed from [`SceneUpload`]s, one page per group.
 //! Frustum cull runs per group in `finish`. `depth_test = false` overlays skip cull.
 const SCENE_TARGET_SAMPLE_COUNT: u32 = 1;
-const SHADER_PREFIX: &str = r#"
-fn repame_pbr_neutral(c: vec3<f32>) -> vec3<f32> {
-    let start_compression = 0.8 - 0.04;
-    let desaturation = 0.15;
-    var color = c;
-    let x = min(color.r, min(color.g, color.b));
-    let offset = select(0.04, x - 6.25 * x * x, x < 0.08);
-    color = color - vec3<f32>(offset);
-    let peak = max(color.r, max(color.g, color.b));
-    if (peak < start_compression) {
-        return color;
-    }
-    let d = 1.0 - start_compression;
-    let new_peak = 1.0 - d * d / (peak + d - start_compression);
-    color = color * (new_peak / peak);
-    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
-    return mix(color, vec3<f32>(new_peak), g);
-}
-
-// No dither here on purpose. These stages write linear radiance into an
-// `Rgba8UnormSrgb` target, so the encode is hardware-side at write time, and
-// sampling that target back decodes to linear again. A +/-0.5/255 perturbation
-// in linear space would be amplified by the sRGB transfer's 12.92 slope near
-// black, turning dither into visible speckle. Dither belongs after the
-// display encode, which means a framework-owned resolve into a non-sRGB
-// target, not a few lines in this shader.
-fn repame_aces(x: vec3<f32>) -> vec3<f32> {
-    let a = 2.51;
-    let b = 0.03;
-    let c = 2.43;
-    let d = 0.59;
-    let e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-fn repame_tonemap(c: vec3<f32>, exposure: f32, method: f32) -> vec3<f32> {
-    let m = i32(round(method));
-    if (m == 0) {
-        return c;
-    }
-    if (m == 2) {
-        return repame_pbr_neutral(c * exposure);
-    }
-    let reinhard = (c * exposure) / (c * (exposure - 1.0) + vec3<f32>(1.0));
-    if (m == 3) {
-        return repame_aces(c * exposure);
-    }
-    return reinhard;
-}
-
-struct Camera {
-    view_proj: mat4x4<f32>,
-    light_dir: vec3<f32>,
-    _pad0: f32,
-    light_color: vec3<f32>,
-    diffuse: f32,
-    ambient: vec3<f32>,
-    _pad1: f32,
-    fog: vec4<f32>,
-    fog_range: vec4<f32>,
-    cam_pos: vec3<f32>,
-    _pad2: f32,
-    cam_forward: vec3<f32>,
-    _pad3: f32,
-    shadow_vp: mat4x4<f32>,
-    shadow_params: vec4<f32>,
-    shadow_texel: vec4<f32>,
-    cascade_vp0: mat4x4<f32>,
-    cascade_vp1: mat4x4<f32>,
-    cascade_vp2: mat4x4<f32>,
-    cascade_vp3: mat4x4<f32>,
-    cascade_splits: vec4<f32>,
-    cascade_params: vec4<f32>,
-    point_pos0: vec4<f32>,
-    point_pos1: vec4<f32>,
-    point_col0: vec4<f32>,
-    point_col1: vec4<f32>,
-    point_pos2: vec4<f32>,
-    point_pos3: vec4<f32>,
-    point_col2: vec4<f32>,
-    point_col3: vec4<f32>,
-    point_pos4: vec4<f32>,
-    point_pos5: vec4<f32>,
-    point_col4: vec4<f32>,
-    point_col5: vec4<f32>,
-    point_pos6: vec4<f32>,
-    point_pos7: vec4<f32>,
-    point_col6: vec4<f32>,
-    point_col7: vec4<f32>,
-    point_params: vec4<f32>,
-    // Reflection probes: (xyz position, w range) and
-    // (intensity, ambient, specular, enabled).
-    probe_pos: array<vec4<f32>, 4>,
-    probe_params: array<vec4<f32>, 4>,
-    // (near, far, cluster enabled, cube caster slot + 1).
-    cluster_params: vec4<f32>,
-    // (defer tonemap to post, 0, 0, 0).
-    render_params: vec4<f32>,
-};
-
+const SHADER_PREFIX: &str = concat!(
+    tonemap_wgsl!(),
+    camera_struct_wgsl!(),
+    r#"
 struct SkinPalette {
     joints: array<mat4x4<f32>>,
 };
@@ -366,7 +270,8 @@ fn repame_probe(
     return acc;
 }
 
-"#;
+"#
+);
 
 /// Legacy PBR-lite fragment stage. Prepended to [`SHADER_PREFIX`] for the
 /// default pipeline and to each material program's module for its own.
@@ -561,54 +466,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 /// the frame's existing shadow/probe group, so shading reproduces the legacy
 /// sun, ambient, shadow map, cascades, point lights, probes, fog and tone-map
 /// terms. Material-program colour registers are not reprogrammable here.
-const DEFERRED_SHADER_HEAD: &str = r#"
-struct Camera {
-    view_proj: mat4x4<f32>,
-    light_dir: vec3<f32>,
-    _pad0: f32,
-    light_color: vec3<f32>,
-    diffuse: f32,
-    ambient: vec3<f32>,
-    _pad1: f32,
-    fog: vec4<f32>,
-    fog_range: vec4<f32>,
-    cam_pos: vec3<f32>,
-    _pad2: f32,
-    cam_forward: vec3<f32>,
-    _pad3: f32,
-    shadow_vp: mat4x4<f32>,
-    shadow_params: vec4<f32>,
-    shadow_texel: vec4<f32>,
-    cascade_vp0: mat4x4<f32>,
-    cascade_vp1: mat4x4<f32>,
-    cascade_vp2: mat4x4<f32>,
-    cascade_vp3: mat4x4<f32>,
-    cascade_splits: vec4<f32>,
-    cascade_params: vec4<f32>,
-    point_pos0: vec4<f32>,
-    point_pos1: vec4<f32>,
-    point_col0: vec4<f32>,
-    point_col1: vec4<f32>,
-    point_pos2: vec4<f32>,
-    point_pos3: vec4<f32>,
-    point_col2: vec4<f32>,
-    point_col3: vec4<f32>,
-    point_pos4: vec4<f32>,
-    point_pos5: vec4<f32>,
-    point_col4: vec4<f32>,
-    point_col5: vec4<f32>,
-    point_pos6: vec4<f32>,
-    point_pos7: vec4<f32>,
-    point_col6: vec4<f32>,
-    point_col7: vec4<f32>,
-    point_params: vec4<f32>,
-    probe_pos: array<vec4<f32>, 4>,
-    probe_params: array<vec4<f32>, 4>,
-    cluster_params: vec4<f32>,
-    render_params: vec4<f32>,
-};
-
-@group(0) @binding(0) var albedo_tex: texture_2d<f32>;
+const DEFERRED_SHADER_HEAD: &str = concat!(
+    camera_struct_wgsl!(),
+    r#"@group(0) @binding(0) var albedo_tex: texture_2d<f32>;
 @group(0) @binding(1) var normal_tex: texture_2d<f32>;
 @group(0) @binding(2) var material_tex: texture_2d<f32>;
 @group(0) @binding(3) var src_smp: sampler;
@@ -628,52 +488,12 @@ struct Camera {
 @group(1) @binding(8) var probe_tex2: texture_cube<f32>;
 @group(1) @binding(9) var probe_tex3: texture_cube<f32>;
 @group(1) @binding(10) var probe_smp: sampler;
-"#;
+"#
+);
 
-const DEFERRED_SHADER_BODY: &str = r#"
-fn repame_pbr_neutral(c: vec3<f32>) -> vec3<f32> {
-    let start_compression = 0.8 - 0.04;
-    let desaturation = 0.15;
-    var color = c;
-    let x = min(color.r, min(color.g, color.b));
-    let offset = select(0.04, x - 6.25 * x * x, x < 0.08);
-    color = color - vec3<f32>(offset);
-    let peak = max(color.r, max(color.g, color.b));
-    if (peak < start_compression) {
-        return color;
-    }
-    let d = 1.0 - start_compression;
-    let new_peak = 1.0 - d * d / (peak + d - start_compression);
-    color = color * (new_peak / peak);
-    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
-    return mix(color, vec3<f32>(new_peak), g);
-}
-
-fn repame_aces(x: vec3<f32>) -> vec3<f32> {
-    let a = 2.51;
-    let b = 0.03;
-    let c = 2.43;
-    let d = 0.59;
-    let e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-fn repame_tonemap(c: vec3<f32>, exposure: f32, method: f32) -> vec3<f32> {
-    let m = i32(round(method));
-    if (m == 0) {
-        return c;
-    }
-    if (m == 2) {
-        return repame_pbr_neutral(c * exposure);
-    }
-    let reinhard = (c * exposure) / (c * (exposure - 1.0) + vec3<f32>(1.0));
-    if (m == 3) {
-        return repame_aces(c * exposure);
-    }
-    return reinhard;
-}
-
-fn repame_probe_weight(distance: f32, range: f32) -> f32 {
+const DEFERRED_SHADER_BODY: &str = concat!(
+    tonemap_wgsl!(),
+    r#"fn repame_probe_weight(distance: f32, range: f32) -> f32 {
     if (range <= 0.0) {
         return 0.0;
     }
@@ -866,7 +686,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(rgb, albedo.a);
 }
-"#;
+"#
+);
 
 fn point_light_shade_wgsl() -> &'static str {
     r#"
@@ -8651,8 +8472,15 @@ impl SceneBatch {
         res.indices = res.index_arena.buffer().clone();
         let mut camera = self.camera;
         camera.render_params[0] = self.tonemap_in_post as u8 as f32;
+        camera.render_params[1] = 0.0;
+        let camera_buffer = res.camera.clone();
+        let mut cluster_activated = false;
         let cluster_active = if self.cluster_requested && !self.staged_points.is_empty() {
-            if let Some(gpu) = res.clusters.as_ref() {
+            if let Some(gpu) = res.clusters.as_mut() {
+                if !gpu.active {
+                    gpu.activate(device, &camera_buffer);
+                    cluster_activated = true;
+                }
                 let lights = super::cluster::pack_lights(&self.staged_points);
                 queue.write_buffer(&gpu.buffers.lights, 0, bytemuck::cast_slice(&lights));
                 camera.cluster_params = [
@@ -8686,6 +8514,10 @@ impl SceneBatch {
         self.sync_material_pipelines(device, queue, res);
         self.sync_particles(device, queue, res);
         self.sync_probes(device, queue, res);
+        if cluster_activated {
+            res.rebuild_cluster_binds(device);
+            res.deferred = None;
+        }
         self.sync_pass_targets(device, res);
         self.sync_fullscreen(device, res);
         self.sync_deferred(device, res);
@@ -8923,12 +8755,17 @@ struct ClusterBuffers {
     indices: wgpu::Buffer,
 }
 
+struct ClusterPipelines {
+    clear: wgpu::ComputePipeline,
+    scatter: wgpu::ComputePipeline,
+}
+
 struct ClusterGpu {
     buffers: ClusterBuffers,
     layout: wgpu::BindGroupLayout,
-    clear: wgpu::ComputePipeline,
-    scatter: wgpu::ComputePipeline,
+    pipelines: Option<ClusterPipelines>,
     bind: wgpu::BindGroup,
+    active: bool,
 }
 
 fn cluster_compute_bind(
@@ -8988,9 +8825,6 @@ fn encode_cluster_scatter(
 
 impl ClusterGpu {
     fn new(device: &wgpu::Device, camera: &wgpu::Buffer) -> Self {
-        use super::cluster::{
-            CLUSTER_COUNT, GpuClusterLight, MAX_CLUSTER_LIGHTS, MAX_LIGHTS_PER_CLUSTER,
-        };
         let storage = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -9019,6 +8853,45 @@ impl ClusterGpu {
                 storage(3, false),
             ],
         });
+        let placeholder = |label: &'static str, usage: wgpu::BufferUsages| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: 32,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let buffers = ClusterBuffers {
+            lights: placeholder(
+                "repame_view3d_cluster_lights",
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            ),
+            counts: placeholder("repame_view3d_cluster_counts", wgpu::BufferUsages::STORAGE),
+            indices: placeholder("repame_view3d_cluster_indices", wgpu::BufferUsages::STORAGE),
+        };
+        let bind = cluster_compute_bind(
+            device,
+            &layout,
+            "repame_view3d_cluster_bg",
+            camera,
+            &buffers,
+        );
+        Self {
+            buffers,
+            layout,
+            pipelines: None,
+            bind,
+            active: false,
+        }
+    }
+
+    fn activate(&mut self, device: &wgpu::Device, camera: &wgpu::Buffer) {
+        if self.active {
+            return;
+        }
+        use super::cluster::{
+            CLUSTER_COUNT, GpuClusterLight, MAX_CLUSTER_LIGHTS, MAX_LIGHTS_PER_CLUSTER,
+        };
         let module = shader_compat::module(
             device,
             "repame_view3d_cluster",
@@ -9026,7 +8899,7 @@ impl ClusterGpu {
         );
         let pipe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("repame_view3d_cluster_pl"),
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &[Some(&self.layout)],
             immediate_size: 0,
         });
         let make = |entry: &'static str| {
@@ -9061,18 +8934,18 @@ impl ClusterGpu {
         };
         let bind = cluster_compute_bind(
             device,
-            &layout,
+            &self.layout,
             "repame_view3d_cluster_bg",
             camera,
             &buffers,
         );
-        Self {
-            buffers,
-            layout,
+        self.buffers = buffers;
+        self.pipelines = Some(ClusterPipelines {
             clear: make("clear"),
             scatter: make("scatter"),
-            bind,
-        }
+        });
+        self.bind = bind;
+        self.active = true;
     }
 }
 
@@ -9202,6 +9075,90 @@ struct SceneEntry {
     particles: Option<ParticleGpu>,
     /// Reflection-probe cubes and the capture camera, built on first use.
     probes: Option<ProbeGpu>,
+}
+
+impl SceneEntry {
+    fn rebuild_cluster_binds(&mut self, device: &wgpu::Device) {
+        let Some(clusters) = self.clusters.as_ref() else {
+            return;
+        };
+        let buffers = clusters.buffers.clone();
+        let layout = clusters.layout.clone();
+        let cam_layout = self.cam_layout.clone();
+        let skin = self.skin_buffer.clone();
+        let morph = self.morph_buffer.clone();
+        let camera = self.camera.clone();
+        self.cam_bind = camera_bind_group(
+            device,
+            "repame_view3d_cam_bg",
+            &cam_layout,
+            &camera,
+            skin.as_ref(),
+            morph.as_ref(),
+            Some(&buffers),
+        );
+        let shadow_camera = self.shadow_camera_buf.clone();
+        self.shadow_cam_bind = camera_bind_group(
+            device,
+            "repame_view3d_shadow_cam_bg",
+            &cam_layout,
+            &shadow_camera,
+            skin.as_ref(),
+            morph.as_ref(),
+            Some(&buffers),
+        );
+        for (buffer, bind) in &mut self.cascade_cam_binds {
+            let buffer = (*buffer).clone();
+            *bind = camera_bind_group(
+                device,
+                "repame_view3d_slice_cam_bg",
+                &cam_layout,
+                &buffer,
+                skin.as_ref(),
+                morph.as_ref(),
+                Some(&buffers),
+            );
+        }
+        for (buffer, bind) in &mut self.point_cam_binds {
+            let buffer = (*buffer).clone();
+            *bind = camera_bind_group(
+                device,
+                "repame_view3d_slice_cam_bg",
+                &cam_layout,
+                &buffer,
+                skin.as_ref(),
+                morph.as_ref(),
+                Some(&buffers),
+            );
+        }
+        if let Some(probes) = self.probes.as_mut() {
+            for state in &mut probes.probes {
+                for ((buffer, bind), cluster_bind) in state
+                    .cam_binds
+                    .iter_mut()
+                    .zip(state.cluster_binds.iter_mut())
+                {
+                    let buffer = (*buffer).clone();
+                    *bind = camera_bind_group(
+                        device,
+                        "repame_view3d_probe_cam_bg",
+                        &cam_layout,
+                        &buffer,
+                        skin.as_ref(),
+                        morph.as_ref(),
+                        Some(&buffers),
+                    );
+                    *cluster_bind = Some(cluster_compute_bind(
+                        device,
+                        &layout,
+                        "repame_view3d_probe_cluster_bg",
+                        &buffer,
+                        &buffers,
+                    ));
+                }
+            }
+        }
+    }
 }
 
 struct SceneResources {
@@ -9547,9 +9504,21 @@ pub fn prepare_scene_with_id(
             occlusion_indirect: phase_two_ran,
             occlusion_candidates: res.occlusion_candidate_count,
             occlusion_args: res.occlusion.as_ref().map(|buffers| buffers.args.clone()),
-            cluster_clear: res.clusters.as_ref().map(|c| c.clear.clone()),
-            cluster_scatter: res.clusters.as_ref().map(|c| c.scatter.clone()),
-            cluster_bind: res.clusters.as_ref().map(|c| c.bind.clone()),
+            cluster_clear: res
+                .clusters
+                .as_ref()
+                .and_then(|c| c.pipelines.as_ref())
+                .map(|p| p.clear.clone()),
+            cluster_scatter: res
+                .clusters
+                .as_ref()
+                .and_then(|c| c.pipelines.as_ref())
+                .map(|p| p.scatter.clone()),
+            cluster_bind: res
+                .clusters
+                .as_ref()
+                .filter(|c| c.active)
+                .map(|c| c.bind.clone()),
             probe_captures: res.probes.as_ref().map(|gpu| ProbeCaptureSet {
                 capture_bind: gpu.capture_bind.clone(),
                 probes: gpu
@@ -9755,6 +9724,7 @@ pub fn prepare_scene_with_id(
                 camera.shadow_params[1] = 0.0;
                 camera.cascade_params[1] = 0.0;
                 camera.point_params[1] = 0.0;
+                camera.render_params[1] = 1.0;
                 let probe_clusters = snap.camera_mat.cluster_params[2] > 0.5
                     && probe
                         .cluster_binds
@@ -11097,6 +11067,7 @@ mod tests {
                 "material_fragment(ggx)",
                 &(scene_prefix(GpuSkinning::Supported, clusters) + &material),
             );
+            assert!(material.contains("camera.render_params.y < 0.5"));
         }
     }
 
@@ -14070,62 +14041,75 @@ mod tests {
             dist: 30.0,
             fov_y_deg: 30.0,
         };
-        let rig = LightRig {
-            points: (0..9)
-                .map(|i| PointLight {
-                    position: [i as f32 - 4.0, 6.0, 0.0],
-                    intensity: 40.0,
-                    range: 40.0,
-                    ..PointLight::default()
-                })
-                .collect(),
-            clustered: true,
-            ..LightRig::default()
-        };
-        let mut batch = SceneBatch::with_id("test.probe.clusters");
-        batch.set_camera(cam.view_proj(1.0));
-        batch.set_camera_pos(cam.eye().into());
-        batch.set_camera_forward(cam.forward().into());
-        batch.set_rig(
-            &rig,
-            cam.eye().into(),
-            cam.view_matrix(),
-            cam.view_proj(1.0).inverse(),
-        );
-        batch.set_probes(&[ProbeSettings {
-            position: [0.0, 2.0, 0.0],
-            range: 20.0,
-            resolution: 32,
-            interval: 1,
-            ..ProbeSettings::default()
-        }]);
-        let mut group = MeshGroup {
-            depth_test: true,
-            ..Default::default()
-        };
-        group.push_box(0.0, 0.0, 0.0, 4.0, 2.0, 4.0, [1.0, 1.0, 1.0], cam.eye());
-        batch.push_group(&group);
-        batch.finish();
-        batch.ensure_resources(&device, &screen, &mut resources);
-        batch.upload_all(&device, &queue, &mut resources);
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("test.probe.clusters"),
-        });
-        prepare_scene_with_id(
-            batch.id(),
-            &device,
-            &queue,
-            &mut encoder,
-            &screen,
-            &mut resources,
-            64,
-            64,
-            [0.0, 0.0, 0.0, 1.0],
-        );
-        queue.submit([encoder.finish()]);
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("device polled clean");
+        let points: Vec<PointLight> = (0..9)
+            .map(|i| PointLight {
+                position: [i as f32 - 4.0, 6.0, 0.0],
+                intensity: 40.0,
+                range: 40.0,
+                ..PointLight::default()
+            })
+            .collect();
+        for clustered in [false, true] {
+            let rig = LightRig {
+                points: if clustered {
+                    points.clone()
+                } else {
+                    Vec::new()
+                },
+                clustered,
+                ..LightRig::default()
+            };
+            let mut batch = SceneBatch::with_id("test.probe.clusters");
+            batch.set_camera(cam.view_proj(1.0));
+            batch.set_camera_pos(cam.eye().into());
+            batch.set_camera_forward(cam.forward().into());
+            batch.set_rig(
+                &rig,
+                cam.eye().into(),
+                cam.view_matrix(),
+                cam.view_proj(1.0).inverse(),
+            );
+            batch.set_probes(&[ProbeSettings {
+                position: [0.0, 2.0, 0.0],
+                range: 20.0,
+                resolution: 32,
+                interval: 1,
+                ..ProbeSettings::default()
+            }]);
+            let mut group = MeshGroup {
+                depth_test: true,
+                ..Default::default()
+            };
+            group.push_box(0.0, 0.0, 0.0, 4.0, 2.0, 4.0, [1.0, 1.0, 1.0], cam.eye());
+            batch.push_group(&group);
+            batch.finish();
+            batch.ensure_resources(&device, &screen, &mut resources);
+            batch.upload_all(&device, &queue, &mut resources);
+            let active = resources
+                .get::<SceneResources>()
+                .and_then(|all| all.batches.get("test.probe.clusters"))
+                .and_then(|entry| entry.clusters.as_ref())
+                .is_some_and(|clusters| clusters.active);
+            assert_eq!(active, clustered, "cluster resources activate lazily");
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("test.probe.clusters"),
+            });
+            prepare_scene_with_id(
+                batch.id(),
+                &device,
+                &queue,
+                &mut encoder,
+                &screen,
+                &mut resources,
+                64,
+                64,
+                [0.0, 0.0, 0.0, 1.0],
+            );
+            queue.submit([encoder.finish()]);
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("device polled clean");
+        }
     }
 
     /// End-to-end GPU proof for transparency + cutoff: a red opaque quad

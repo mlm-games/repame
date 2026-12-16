@@ -40,6 +40,108 @@
 //! })
 //! ```
 
+macro_rules! camera_struct_wgsl {
+    () => {
+        r#"struct Camera {
+    view_proj: mat4x4<f32>,
+    light_dir: vec3<f32>,
+    _pad0: f32,
+    light_color: vec3<f32>,
+    diffuse: f32,
+    ambient: vec3<f32>,
+    _pad1: f32,
+    fog: vec4<f32>,
+    fog_range: vec4<f32>,
+    cam_pos: vec3<f32>,
+    _pad2: f32,
+    cam_forward: vec3<f32>,
+    _pad3: f32,
+    shadow_vp: mat4x4<f32>,
+    shadow_params: vec4<f32>,
+    shadow_texel: vec4<f32>,
+    cascade_vp0: mat4x4<f32>,
+    cascade_vp1: mat4x4<f32>,
+    cascade_vp2: mat4x4<f32>,
+    cascade_vp3: mat4x4<f32>,
+    cascade_splits: vec4<f32>,
+    cascade_params: vec4<f32>,
+    point_pos0: vec4<f32>,
+    point_pos1: vec4<f32>,
+    point_col0: vec4<f32>,
+    point_col1: vec4<f32>,
+    point_pos2: vec4<f32>,
+    point_pos3: vec4<f32>,
+    point_col2: vec4<f32>,
+    point_col3: vec4<f32>,
+    point_pos4: vec4<f32>,
+    point_pos5: vec4<f32>,
+    point_col4: vec4<f32>,
+    point_col5: vec4<f32>,
+    point_pos6: vec4<f32>,
+    point_pos7: vec4<f32>,
+    point_col6: vec4<f32>,
+    point_col7: vec4<f32>,
+    point_params: vec4<f32>,
+    // Reflection probes: (xyz position, w range) and
+    // (intensity, ambient, specular, enabled).
+    probe_pos: array<vec4<f32>, 4>,
+    probe_params: array<vec4<f32>, 4>,
+    // (near, far, cluster enabled, cube caster slot + 1).
+    cluster_params: vec4<f32>,
+    // (defer tonemap to post, disable material fog, 0, 0).
+    render_params: vec4<f32>,
+};"#
+    };
+}
+
+macro_rules! tonemap_wgsl {
+    () => {
+        r#"
+fn repame_pbr_neutral(c: vec3<f32>) -> vec3<f32> {
+    let start_compression = 0.8 - 0.04;
+    let desaturation = 0.15;
+    var color = c;
+    let x = min(color.r, min(color.g, color.b));
+    let offset = select(0.04, x - 6.25 * x * x, x < 0.08);
+    color = color - vec3<f32>(offset);
+    let peak = max(color.r, max(color.g, color.b));
+    if (peak < start_compression) {
+        return color;
+    }
+    let d = 1.0 - start_compression;
+    let new_peak = 1.0 - d * d / (peak + d - start_compression);
+    color = color * (new_peak / peak);
+    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
+    return mix(color, vec3<f32>(new_peak), g);
+}
+
+fn repame_aces(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn repame_tonemap(c: vec3<f32>, exposure: f32, method: f32) -> vec3<f32> {
+    let m = i32(round(method));
+    if (m == 0) {
+        return c;
+    }
+    if (m == 2) {
+        return repame_pbr_neutral(c * exposure);
+    }
+    let reinhard = (c * exposure) / (c * (exposure - 1.0) + vec3<f32>(1.0));
+    if (m == 3) {
+        return repame_aces(c * exposure);
+    }
+    return reinhard;
+}
+"#
+    };
+}
+
 pub mod buffer_arena;
 pub mod camera;
 pub mod chunk;

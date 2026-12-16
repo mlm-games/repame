@@ -343,6 +343,14 @@ impl Frame3d {
         ground_plane_point(origin, dir)
     }
 
+    fn shadow_center(&self, eye: Vec3, forward: Vec3) -> [f32; 3] {
+        if self.view_matrix.is_some() {
+            (eye + forward * self.cam.dist).into()
+        } else {
+            self.cam.target.into()
+        }
+    }
+
     /// Push one mesh group into the snapshot.
     pub fn push(&mut self, group: MeshGroup) {
         self.groups.push(group);
@@ -1121,7 +1129,7 @@ impl WgpuCallback for GpuViewport3d {
                 batch.set_light(effective_light);
                 batch.set_shadow(
                     self.input.shadow,
-                    self.input.cam.target.into(),
+                    self.input.shadow_center(eye, forward),
                     self.input.cam.dist,
                 );
             }
@@ -1478,6 +1486,14 @@ mod tests {
         };
         assert!((base.camera_pose().0 - base.cam.eye()).length() < 1e-4);
         assert!((base.camera_pose().1 - base.cam.forward()).length() < 1e-4);
+        assert_eq!(
+            frame.shadow_center(eye, forward),
+            (eye + forward * frame.cam.dist).into()
+        );
+        assert_eq!(
+            base.shadow_center(base.cam.eye(), base.cam.forward()),
+            base.cam.target.into()
+        );
     }
 
     /// Pickable slab under the camera (top face at y = 2, wide enough that

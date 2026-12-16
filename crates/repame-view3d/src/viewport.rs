@@ -241,8 +241,9 @@ pub struct Frame3d {
     /// Clustered point-light capability, resolved like
     /// [`gpu_occlusion`](Frame3d::gpu_occlusion) from the adapter's
     /// downlevel flags (`COMPUTE_SHADERS` and `FRAGMENT_STORAGE`). On
-    /// unsupported devices point lights past [`MAX_POINTS`](crate::MAX_POINTS)
-    /// fall back to the brightest eight. Defaults to `None` (derive).
+    /// unsupported devices, and when no capabilities resource is published,
+    /// point lights past [`MAX_POINTS`](crate::MAX_POINTS) fall back to the
+    /// brightest eight. Defaults to `None` (derive).
     pub gpu_clusters: Option<crate::GpuClusters>,
     /// Enables the compute-side GPU pick path. Pointer events still emit
     /// their normal CPU-derived events; a `GpuPickHit` follows when the
@@ -325,6 +326,21 @@ impl Frame3d {
             }
         }
         (self.cam.eye(), self.cam.forward())
+    }
+
+    fn pointer_ray(&self, viewport_px: [f32; 2], px: [f32; 2]) -> (Vec3, Vec3) {
+        let aspect = Self::aspect(viewport_px);
+        let vp = Vec2::new(viewport_px[0].max(1.0), viewport_px[1].max(1.0));
+        let ndc = Vec2::new((px[0] / vp.x) * 2.0 - 1.0, 1.0 - (px[1] / vp.y) * 2.0);
+        let inv = self.view_proj(aspect).inverse();
+        let near = inv.project_point3(Vec3::new(ndc.x, ndc.y, 0.0));
+        let far = inv.project_point3(Vec3::new(ndc.x, ndc.y, 1.0));
+        (near, (far - near).normalize())
+    }
+
+    fn pointer_ground_point(&self, viewport_px: [f32; 2], px: [f32; 2]) -> Option<Vec2> {
+        let (origin, dir) = self.pointer_ray(viewport_px, px);
+        ground_plane_point(origin, dir)
     }
 
     /// Push one mesh group into the snapshot.
@@ -487,18 +503,26 @@ pub const CLICK_SLOP_PX: f32 = 12.0;
 /// group is nearest along the ray, else `GroundClick` when the ray reaches
 /// the plane (and the mesh is not closer). Function of the snapshot only,
 /// shared by the pointer-up handler and tests.
+fn ground_plane_point(origin: Vec3, dir: Vec3) -> Option<Vec2> {
+    if dir.y > -1e-6 {
+        return None;
+    }
+    let t = -origin.y / dir.y;
+    if t < 0.0 {
+        return None;
+    }
+    Some(Vec2::new(origin.x + dir.x * t, origin.z + dir.z * t))
+}
+
 fn resolve_click(
-    cam: &OrbitCamera,
+    frame: &Frame3d,
     viewport_px: [f32; 2],
     px: [f32; 2],
     groups: &[MeshGroup],
 ) -> Option<View3dEvent> {
-    let a = Frame3d::aspect(viewport_px);
-    let vp = Vec2::new(viewport_px[0].max(1.0), viewport_px[1].max(1.0));
-    let p = Vec2::new(px[0], px[1]);
-    let (origin, dir) = cam.screen_ray(a, vp, p);
+    let (origin, dir) = frame.pointer_ray(viewport_px, px);
     let mesh = pick_ray(origin, dir, groups);
-    let ground = cam.ground_point(a, vp, p);
+    let ground = frame.pointer_ground_point(viewport_px, px);
     match (mesh, ground) {
         (Some(hit), _) if ground.is_none_or(|g| hit.distance < ground_dist(origin, dir, g)) => {
             Some(View3dEvent::MeshClick {
@@ -535,15 +559,12 @@ fn click_within_slop(a: [f32; 2], b: [f32; 2]) -> bool {
 /// tests.
 fn resolve_move(
     d: Option<&DragState>,
-    cam: &OrbitCamera,
+    frame: &Frame3d,
     viewport_px: [f32; 2],
     px: [f32; 2],
     groups: &[MeshGroup],
 ) -> Vec<View3dEvent> {
-    let a = Frame3d::aspect(viewport_px);
-    let vp = Vec2::new(viewport_px[0].max(1.0), viewport_px[1].max(1.0));
-    let p = Vec2::new(px[0], px[1]);
-    let (eye, dir) = cam.screen_ray(a, vp, p);
+    let (eye, dir) = frame.pointer_ray(viewport_px, px);
     let ray = View3dEvent::HoverRay {
         eye: eye.into(),
         dir: dir.into(),
@@ -572,7 +593,7 @@ fn resolve_move(
         }
         None => {
             let mesh: Option<MeshHit> = pick_ray(eye, dir, groups);
-            let ground = cam.ground_point(a, vp, p);
+            let ground = frame.pointer_ground_point(viewport_px, px);
             let pick = match (mesh, ground) {
                 (Some(hit), _) => View3dEvent::HoverMesh {
                     pick_id: Some(hit.pick_id),
@@ -700,7 +721,7 @@ pub fn Viewport3d(
             let mut d = drag_move.take();
             let events = resolve_move(
                 d.as_ref(),
-                &hover_input.cam,
+                &hover_input,
                 g.viewport_px,
                 [p.x, p.y],
                 &hover_input.groups,
@@ -725,9 +746,7 @@ pub fn Viewport3d(
                 on_move(event);
             }
             if hover_input.gpu_pick {
-                let aspect = Frame3d::aspect(g.viewport_px);
-                let vp = Vec2::new(g.viewport_px[0].max(1.0), g.viewport_px[1].max(1.0));
-                let (eye, dir) = hover_input.cam.screen_ray(aspect, vp, Vec2::new(p.x, p.y));
+                let (eye, dir) = hover_input.pointer_ray(g.viewport_px, [p.x, p.y]);
                 hover_pick.enqueue(crate::PickRequest {
                     id: 0,
                     kind: crate::PickKind::Hover,
@@ -751,12 +770,9 @@ pub fn Viewport3d(
                 && click_within_slop(d.start, [p.x, p.y])
             {
                 let g = click_geom.get();
-                if let Some(event) = resolve_click(
-                    &click_input.cam,
-                    g.viewport_px,
-                    [p.x, p.y],
-                    &click_input.groups,
-                ) {
+                if let Some(event) =
+                    resolve_click(&click_input, g.viewport_px, [p.x, p.y], &click_input.groups)
+                {
                     if !(click_input.gpu_pick
                         && click_input.gpu_pick_authoritative
                         && matches!(
@@ -768,9 +784,7 @@ pub fn Viewport3d(
                     }
                 }
                 if click_input.gpu_pick {
-                    let aspect = Frame3d::aspect(g.viewport_px);
-                    let vp = Vec2::new(g.viewport_px[0].max(1.0), g.viewport_px[1].max(1.0));
-                    let (eye, dir) = click_input.cam.screen_ray(aspect, vp, Vec2::new(p.x, p.y));
+                    let (eye, dir) = click_input.pointer_ray(g.viewport_px, [p.x, p.y]);
                     click_pick.enqueue(crate::PickRequest {
                         id: 0,
                         kind: crate::PickKind::Click,
@@ -1139,7 +1153,8 @@ impl WgpuCallback for GpuViewport3d {
         }
         let batch_format = crate::pass::RenderTargetFormat::from_wgpu(screen.target_format)
             .unwrap_or(crate::pass::RenderTargetFormat::Rgba8UnormSrgb);
-        if batch_format == crate::pass::RenderTargetFormat::Rgba16Float
+        let hdr_target = batch_format == crate::pass::RenderTargetFormat::Rgba16Float;
+        if hdr_target
             && let Some(post) = post.as_mut()
             && post.tonemap.is_none()
         {
@@ -1147,6 +1162,9 @@ impl WgpuCallback for GpuViewport3d {
                 exposure: effective_light.exposure,
                 method: effective_light.tonemap,
             });
+        }
+        if !hdr_target && let Some(post) = post.as_mut() {
+            post.tonemap = None;
         }
         let chain = match post.as_ref().map(|post| post.plan([w, h], batch_format)) {
             Some(Ok(chain)) => chain,
@@ -1159,7 +1177,7 @@ impl WgpuCallback for GpuViewport3d {
         // The scene renders into the plan's first pass when a post chain is
         // active, otherwise into the shared offscreen scene target.
         let scene_pass = chain.as_ref().map_or(0, |chain| chain.scene_pass);
-        let tonemap_in_post = chain.as_ref().is_some_and(|chain| chain.has_tonemap());
+        let tonemap_in_post = hdr_target && chain.as_ref().is_some_and(|chain| chain.has_tonemap());
         if chain.is_some() {
             batch.set_post(post);
         }
@@ -1483,12 +1501,19 @@ mod tests {
         g
     }
 
+    fn pick_frame(cam: OrbitCamera) -> Frame3d {
+        Frame3d {
+            cam,
+            ..Frame3d::default()
+        }
+    }
+
     #[test]
     fn center_click_selects_mesh_before_ground() {
-        let cam = orbit();
+        let frame = pick_frame(orbit());
         let groups = vec![slab()];
         let Some(View3dEvent::MeshClick { pick_id, point }) =
-            resolve_click(&cam, [800.0, 600.0], [400.0, 300.0], &groups)
+            resolve_click(&frame, [800.0, 600.0], [400.0, 300.0], &groups)
         else {
             panic!("center click must MeshClick");
         };
@@ -1498,9 +1523,9 @@ mod tests {
 
     #[test]
     fn empty_scene_falls_through_to_ground() {
-        let cam = orbit();
+        let frame = pick_frame(orbit());
         let Some(View3dEvent::GroundClick { x, z }) =
-            resolve_click(&cam, [800.0, 600.0], [400.0, 300.0], &[])
+            resolve_click(&frame, [800.0, 600.0], [400.0, 300.0], &[])
         else {
             panic!("empty scene must GroundClick");
         };
@@ -1509,10 +1534,10 @@ mod tests {
 
     #[test]
     fn unpickable_scene_falls_through_to_ground() {
-        let cam = orbit();
+        let frame = pick_frame(orbit());
         let mut g = slab();
         g.pick_id = 0;
-        let event = resolve_click(&cam, [800.0, 600.0], [400.0, 300.0], &[g]);
+        let event = resolve_click(&frame, [800.0, 600.0], [400.0, 300.0], &[g]);
         assert!(
             matches!(event, Some(View3dEvent::GroundClick { .. })),
             "pick_id 0 must not MeshClick: {event:?}"
@@ -1521,15 +1546,15 @@ mod tests {
 
     #[test]
     fn upward_ray_clicks_nothing() {
-        let cam = OrbitCamera {
+        let frame = pick_frame(OrbitCamera {
             pitch: 0.12,
             ..orbit()
-        };
+        });
         // Top edge: with a near-horizontal camera the ray runs parallel
         // to the ground and the slab top is edge-on, so neither mesh nor
         // plane is reachable there in practice, the resolver returns
         // None instead of inventing a click.
-        let event = resolve_click(&cam, [800.0, 600.0], [400.0, 4.0], &[]);
+        let event = resolve_click(&frame, [800.0, 600.0], [400.0, 4.0], &[]);
         assert!(
             event.is_none() || matches!(event, Some(View3dEvent::GroundClick { .. })),
             "{event:?}"
@@ -1537,7 +1562,49 @@ mod tests {
     }
 
     #[test]
+    fn click_and_hover_rays_follow_the_view_matrix_override() {
+        let view = glam::camera::rh::view::look_at_mat4(
+            glam::Vec3::new(8.0, 24.0, 4.0),
+            glam::Vec3::new(0.0, 0.0, 0.0),
+            glam::Vec3::Y,
+        );
+        let frame = Frame3d {
+            cam: orbit(),
+            view_matrix: Some(view),
+            ..Frame3d::default()
+        };
+        let base = pick_frame(orbit());
+        let (_, over_dir) = frame.pointer_ray([800.0, 600.0], [400.0, 300.0]);
+        let (_, base_dir) = base.pointer_ray([800.0, 600.0], [400.0, 300.0]);
+        assert!(
+            (over_dir - base_dir).length() > 1e-3,
+            "override changes the pick ray"
+        );
+        let Some(View3dEvent::GroundClick { x, z }) =
+            resolve_click(&frame, [800.0, 600.0], [400.0, 300.0], &[])
+        else {
+            panic!("center ray hits the ground");
+        };
+        let expected = frame
+            .pointer_ground_point([800.0, 600.0], [400.0, 300.0])
+            .expect("ground point");
+        assert!((x - expected.x).abs() < 1e-4 && (z - expected.y).abs() < 1e-4);
+        let evs = resolve_move(None, &frame, [800.0, 600.0], [400.0, 300.0], &[]);
+        let View3dEvent::HoverMesh {
+            pick_id: None,
+            x,
+            z,
+        } = evs[1]
+        else {
+            panic!("hover pair: {evs:?}");
+        };
+        assert!((x - expected.x).abs() < 1e-4);
+        assert!((z - expected.y).abs() < 1e-4);
+    }
+
+    #[test]
     fn drag_carries_button_and_delta_per_pressed_move() {
+        let frame = pick_frame(orbit());
         for (button, pan) in [
             (PointerButton::Primary, false),
             (PointerButton::Secondary, true),
@@ -1549,7 +1616,7 @@ mod tests {
                 pan,
                 button,
             };
-            let evs = resolve_move(Some(&d), &orbit(), [800.0, 600.0], [112.0, 95.0], &[]);
+            let evs = resolve_move(Some(&d), &frame, [800.0, 600.0], [112.0, 95.0], &[]);
             assert_eq!(evs.len(), 3, "{button:?}: {evs:?}");
             assert!(matches!(evs[0], View3dEvent::HoverRay { .. }), "{evs:?}");
             if pan {
@@ -1571,7 +1638,7 @@ mod tests {
                 "{button:?}: {evs:?}"
             );
             d.last = [112.0, 95.0];
-            let evs = resolve_move(Some(&d), &orbit(), [800.0, 600.0], [110.0, 100.0], &[]);
+            let evs = resolve_move(Some(&d), &frame, [800.0, 600.0], [110.0, 100.0], &[]);
             assert!(
                 matches!(
                     evs[2],
@@ -1586,14 +1653,15 @@ mod tests {
             pan: false,
             button: PointerButton::Primary,
         };
-        let evs = resolve_move(Some(&still), &orbit(), [800.0, 600.0], [100.0, 100.0], &[]);
+        let evs = resolve_move(Some(&still), &frame, [800.0, 600.0], [100.0, 100.0], &[]);
         assert!(evs.is_empty(), "{evs:?}");
     }
 
     #[test]
     fn hover_ray_leads_the_hover_pair_with_unit_dir_into_scene() {
         let cam = orbit();
-        let evs = resolve_move(None, &cam, [800.0, 600.0], [400.0, 300.0], &[slab()]);
+        let frame = pick_frame(cam);
+        let evs = resolve_move(None, &frame, [800.0, 600.0], [400.0, 300.0], &[slab()]);
         assert_eq!(evs.len(), 2, "{evs:?}");
         let View3dEvent::HoverRay { eye, dir } = evs[0] else {
             panic!("ray must lead the hover pair: {evs:?}");

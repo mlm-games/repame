@@ -779,11 +779,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let n = normalize(
         normal_right * g_normal.x + normal_up * g_normal.y + forward * g_normal.z);
 
-    // view_proj's first two columns carry the projection scale on the
-    // camera's world-space right/up vectors, so their lengths are the focal
-    // scales for any yaw/pitch.
-    let cam_right = camera.view_proj[0].xyz;
-    let cam_up = camera.view_proj[1].xyz;
+    // Row 0 and row 1 of `proj * view` carry `sx * right` and `sy * up`.
+    let cam_right = vec3<f32>(
+        camera.view_proj[0].x, camera.view_proj[1].x, camera.view_proj[2].x);
+    let cam_up = vec3<f32>(
+        camera.view_proj[0].y, camera.view_proj[1].y, camera.view_proj[2].y);
     let tan_x = 1.0 / max(length(cam_right), 1e-6);
     let tan_y = 1.0 / max(length(cam_up), 1e-6);
     let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
@@ -1349,6 +1349,11 @@ use super::skin::{GpuSkinning, SkinnedDraw, strip_skin_palette};
 
 fn align256(value: u64) -> u64 {
     value.div_ceil(256) * 256
+}
+
+fn projection_tan_half_fov(view_proj: Mat4) -> f32 {
+    let row1 = glam::Vec3::new(view_proj.x_axis.y, view_proj.y_axis.y, view_proj.z_axis.y);
+    1.0 / row1.length().max(1e-6)
 }
 
 fn voxel_field_key(voxels: &ParticleVoxels) -> u64 {
@@ -4366,6 +4371,11 @@ impl SceneBatch {
                     } else {
                         0.0
                     };
+                    let color = if p.color.iter().all(|v| v.is_finite()) {
+                        p.color
+                    } else {
+                        [0.0; 3]
+                    };
                     set(
                         slot,
                         [
@@ -4374,7 +4384,7 @@ impl SceneBatch {
                             p.position[2],
                             p.clamped_range(),
                         ],
-                        [p.color[0], p.color[1], p.color[2], inten],
+                        [color[0], color[1], color[2], inten],
                     );
                 }
                 None => set(slot, [0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 0.0]),
@@ -6733,7 +6743,7 @@ impl SceneBatch {
         // uniforms use, with the field of view taken from the projection
         // matrix (pp11 = 1 / tan(half fov y)).
         let view_proj = glam::Mat4::from_cols_array_2d(&self.camera.view_proj);
-        let tan_half_fov = 1.0 / view_proj.y_axis.y.max(1e-6);
+        let tan_half_fov = projection_tan_half_fov(view_proj);
         let forward = glam::Vec3::from(self.camera.cam_forward);
         let forward = if forward.length_squared() > 1e-8 {
             forward.normalize()
@@ -11086,6 +11096,26 @@ mod tests {
             validates(
                 "material_fragment(ggx)",
                 &(scene_prefix(GpuSkinning::Supported, clusters) + &material),
+            );
+        }
+    }
+
+    #[test]
+    fn fog_fov_ignores_camera_pitch_and_yaw() {
+        use super::super::camera::OrbitCamera;
+        let expected = 1.0 / (22.5_f32.to_radians()).tan();
+        for (pitch, yaw) in [(0.0, 0.0), (0.9, 0.0), (1.2, 0.7), (0.4, -1.1)] {
+            let cam = OrbitCamera {
+                target: glam::Vec3::ZERO,
+                yaw,
+                pitch,
+                dist: 20.0,
+                fov_y_deg: 45.0,
+            };
+            let vp = cam.view_proj(16.0 / 9.0);
+            assert!(
+                (projection_tan_half_fov(vp) - expected).abs() < 1e-4,
+                "pitch {pitch} yaw {yaw}"
             );
         }
     }

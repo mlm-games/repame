@@ -350,10 +350,11 @@ pub struct PostProcess {
     pub anti_alias: AntiAliasing,
     /// Participating-media fog (ray-marched); `None` is off.
     pub fog: Option<VolumetricFogSettings>,
-    /// Tonemap stage. The viewport fills this from the frame light when the
-    /// render target is `Rgba16Float`; scene shaders then write linear
-    /// radiance and bloom/fog run before the tone curve. `None` keeps the
-    /// legacy in-shader tonemap on LDR targets.
+    /// Tonemap stage, planned only when the target format is `Rgba16Float`;
+    /// LDR targets keep the legacy in-shader tonemap. The viewport fills this
+    /// from the frame light when the render target is `Rgba16Float`; scene
+    /// shaders then write linear radiance and bloom/fog run before the tone
+    /// curve.
     pub tonemap: Option<TonemapSettings>,
     /// Previous frame's view-projection, for camera motion vectors. `None`
     /// makes the viewport use its own per-viewport history instead.
@@ -469,8 +470,8 @@ impl PostProcess {
 
         // Bloom pyramid.
         if let Some(bloom) = self.bloom.filter(|b| b.is_active()) {
-            let levels = bloom.clamped_levels();
-            let pyr = bloom_pyramid(scene_w, scene_h, levels);
+            let pyr = bloom_pyramid(scene_w, scene_h, bloom.clamped_levels());
+            let planned = pyr.len() as u32;
             let mut prev = current.clone();
             for (i, dim) in pyr.iter().enumerate() {
                 let name = format!("post.bloom.d{i}");
@@ -495,8 +496,8 @@ impl PostProcess {
             }
             // u_{n-1} is the last down level itself; then upsample back down
             // the pyramid, each level adding into the wider down level.
-            let mut up = format!("post.bloom.d{}", levels - 1);
-            for i in (0..levels.saturating_sub(1)).rev() {
+            let mut up = format!("post.bloom.d{}", planned - 1);
+            for i in (0..planned.saturating_sub(1)).rev() {
                 let down = format!("post.bloom.d{i}");
                 let dst = format!("post.bloom.u{i}");
                 passes.push(post_pass(
@@ -601,7 +602,9 @@ impl PostProcess {
         }
 
         // Tonemap, after the linear-radiance stages and before AA.
-        if let Some(settings) = self.tonemap {
+        if batch_format == RenderTargetFormat::Rgba16Float
+            && let Some(settings) = self.tonemap
+        {
             let exposure = if settings.exposure.is_finite() && settings.exposure > 0.0 {
                 settings.exposure
             } else {
@@ -1529,6 +1532,44 @@ mod tests {
         assert_eq!(PostEffect::Fxaa.mode(), 7.0);
         assert_eq!(PostEffect::VolumetricFog.mode(), 8.0);
         assert_eq!(PostEffect::Tonemap.mode(), 9.0);
+    }
+
+    #[test]
+    fn tiny_scene_bloom_uses_the_planned_pyramid_depth() {
+        let post = PostProcess {
+            bloom: Some(BloomSettings {
+                levels: MAX_BLOOM_LEVELS,
+                ..BloomSettings::default()
+            }),
+            ..Default::default()
+        };
+        let chain = post
+            .plan([4, 4], RenderTargetFormat::Rgba8UnormSrgb)
+            .expect("plans")
+            .expect("active");
+        for pass in &chain.passes {
+            if let Some(src) = &pass.source {
+                assert!(
+                    chain.passes.iter().any(|p| &p.target.name == src),
+                    "source {src} exists for tiny scene"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ldr_chain_skips_the_tonemap_stage() {
+        let post = PostProcess {
+            tonemap: Some(TonemapSettings::default()),
+            anti_alias: AntiAliasing::Fxaa(FxaaSettings::default()),
+            ..Default::default()
+        };
+        let chain = post
+            .plan([64, 64], RenderTargetFormat::Rgba8UnormSrgb)
+            .expect("plans")
+            .expect("active");
+        assert!(!chain.has_tonemap());
+        assert_eq!(chain.passes.len(), 2, "scene + fxaa");
     }
 
     #[test]

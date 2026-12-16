@@ -7112,7 +7112,11 @@ impl SceneBatch {
                             page,
                             alpha: g.alphas.get(i).copied().unwrap_or(1.0) * g.alpha,
                             cutoff: g.alpha_cutoff,
-                            metallic: mat.metallic.clamp(0.0, 1.0),
+                            metallic: if mat.metallic.is_finite() {
+                                mat.metallic.clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            },
                             roughness: if mat.roughness.is_finite() {
                                 mat.roughness.clamp(0.0, 1.0)
                             } else {
@@ -7240,7 +7244,11 @@ impl SceneBatch {
                             page,
                             alpha: s.alpha,
                             cutoff: s.alpha_cutoff,
-                            metallic: mat.metallic.clamp(0.0, 1.0),
+                            metallic: if mat.metallic.is_finite() {
+                                mat.metallic.clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            },
                             roughness: if mat.roughness.is_finite() {
                                 mat.roughness.clamp(0.0, 1.0)
                             } else {
@@ -11665,6 +11673,31 @@ mod tests {
         assert_eq!(
             batch.test_vert_material(),
             vec![(1.0, 0.0, [2.0, 0.0, 0.0]); 6]
+        );
+        let mut nan_batch = SceneBatch::with_id("test.material.nan");
+        nan_batch.set_camera(Mat4::IDENTITY);
+        let mut nan_group = MeshGroup {
+            depth_test: true,
+            ..Default::default()
+        };
+        nan_group.material = super::super::mesh::Material {
+            metallic: f32::NAN,
+            roughness: f32::NAN,
+            emissive: [0.0; 3],
+        };
+        nan_group.push_quad_lit(
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 0.0],
+        );
+        nan_batch.push_group(&nan_group);
+        nan_batch.finish();
+        assert_eq!(
+            nan_batch.test_vert_material(),
+            vec![(0.0, 1.0, [0.0; 3]); 6]
         );
     }
 

@@ -898,7 +898,7 @@ fn coc_px(depth: f32) -> f32 {
 
 fn dof(uv: vec2<f32>) -> vec3<f32> {
     let depth = aux(uv).r;
-    let px = coc_px(depth);
+    let px = select(coc_px(1000000.0), coc_px(depth), depth > 0.0);
     if (px < 0.5) {
         return src(uv);
     }

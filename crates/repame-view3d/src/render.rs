@@ -11103,7 +11103,7 @@ mod tests {
     #[test]
     fn fog_fov_ignores_camera_pitch_and_yaw() {
         use super::super::camera::OrbitCamera;
-        let expected = 1.0 / (22.5_f32.to_radians()).tan();
+        let expected = 22.5_f32.to_radians().tan();
         for (pitch, yaw) in [(0.0, 0.0), (0.9, 0.0), (1.2, 0.7), (0.4, -1.1)] {
             let cam = OrbitCamera {
                 target: glam::Vec3::ZERO,

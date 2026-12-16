@@ -1011,7 +1011,7 @@ pub fn segment_box(
     let d = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
     let mut t_min = 0.0f32;
     let mut t_max = 1.0f32;
-    let mut axis = 0u32;
+    let mut axis: Option<u32> = None;
     let mut sign = -1.0f32;
     for a in 0..3usize {
         let o = start[a];
@@ -1033,7 +1033,7 @@ pub fn segment_box(
         }
         if t0 > t_min {
             t_min = t0;
-            axis = a as u32;
+            axis = Some(a as u32);
             sign = s;
         }
         t_max = t_max.min(t1);
@@ -1041,6 +1041,7 @@ pub fn segment_box(
             return None;
         }
     }
+    let axis = axis?;
     if t_min > 1.0 || t_max < 0.0 {
         return None;
     }
@@ -1067,34 +1068,83 @@ pub fn segment_voxels(
     let g0 = to_grid(start);
     let g1 = to_grid(end);
     let d = [g1[0] - g0[0], g1[1] - g0[1], g1[2] - g0[2]];
+    let mut t_enter = 0.0f32;
+    let mut t_exit = 1.0f32;
+    let mut entry_axis: Option<usize> = None;
+    for a in 0..3usize {
+        let da = d[a];
+        let di = field.dims[a] as f32;
+        if da.abs() < 1e-12 {
+            if g0[a] < 0.0 || g0[a] > di {
+                return None;
+            }
+            continue;
+        }
+        let mut t0 = (0.0 - g0[a]) / da;
+        let mut t1 = (di - g0[a]) / da;
+        if t0 > t1 {
+            std::mem::swap(&mut t0, &mut t1);
+        }
+        if t0 > t_exit || t1 < t_enter {
+            return None;
+        }
+        if t0 > t_enter {
+            t_enter = t0;
+            entry_axis = Some(a);
+        }
+        t_exit = t_exit.min(t1);
+        if t_enter > t_exit {
+            return None;
+        }
+    }
+    let entry = [
+        g0[0] + d[0] * t_enter,
+        g0[1] + d[1] * t_enter,
+        g0[2] + d[2] * t_enter,
+    ];
     let mut cell = [
-        g0[0].floor() as i32,
-        g0[1].floor() as i32,
-        g0[2].floor() as i32,
+        (entry[0].floor() as i32).clamp(0, field.dims[0] as i32 - 1),
+        (entry[1].floor() as i32).clamp(0, field.dims[1] as i32 - 1),
+        (entry[2].floor() as i32).clamp(0, field.dims[2] as i32 - 1),
     ];
     let step = [
         if d[0] > 0.0 { 1i32 } else { -1i32 },
         if d[1] > 0.0 { 1 } else { -1 },
         if d[2] > 0.0 { 1 } else { -1 },
     ];
+    if field.solid(cell) {
+        let axis = entry_axis.unwrap_or_else(|| {
+            let mut best = 0;
+            for a in 1..3 {
+                if d[a].abs() > d[best].abs() {
+                    best = a;
+                }
+            }
+            best
+        });
+        let mut normal = [0.0f32; 3];
+        normal[axis] = -step[axis] as f32;
+        return Some((normal, t_enter.clamp(0.0, 1.0)));
+    }
     let mut t_max = [f32::INFINITY; 3];
     let mut t_delta = [f32::INFINITY; 3];
     for a in 0..3 {
         if d[a].abs() < 1e-12 {
             continue;
         }
-        let bound = if step[a] > 0 { cell[a] + 1 } else { cell[a] };
-        t_max[a] = (bound as f32 - g0[a]) / d[a];
+        let bound = if step[a] > 0 { cell[a] + 1 } else { cell[a] } as f32;
+        t_max[a] = t_enter + (bound - entry[a]) / d[a];
         t_delta[a] = 1.0 / d[a].abs();
     }
     let max_steps = field.dims[0] as usize + field.dims[1] as usize + field.dims[2] as usize + 3;
     for _ in 0..max_steps {
-        if t_max.iter().cloned().fold(f32::INFINITY, f32::min) > 1.0 {
+        let t_min = t_max[0].min(t_max[1]).min(t_max[2]);
+        if t_min > t_exit {
             return None;
         }
-        let axis = if t_max[0] < t_max[1] && t_max[0] < t_max[2] {
+        let axis = if t_max[0] <= t_max[1] && t_max[0] <= t_max[2] {
             0
-        } else if t_max[1] < t_max[2] {
+        } else if t_max[1] <= t_max[2] {
             1
         } else {
             2
@@ -1102,11 +1152,7 @@ pub fn segment_voxels(
         let t = t_max[axis];
         cell[axis] += step[axis];
         t_max[axis] += t_delta[axis];
-        if t < 0.0 {
-            continue;
-        }
-        let inside = (0..3).all(|a| cell[a] >= 0 && (cell[a] as u32) < field.dims[a]);
-        if !inside {
+        if cell[axis] < 0 || cell[axis] as u32 >= field.dims[axis] {
             return None;
         }
         if field.solid(cell) {
@@ -1640,29 +1686,91 @@ fn collide_voxels(p0: vec3<f32>, p1: vec3<f32>, v: vec3<f32>, bounce: f32) -> Hi
     let g0 = (p0 - origin) * inv;
     let g1 = (p1 - origin) * inv;
     let d = g1 - g0;
-    var floor_cell = vec3<i32>(floor(g0));
+    var t_enter = 0.0;
+    var t_exit = 1.0;
+    var entry_axis = -1i;
+    for (var a = 0u; a < 3u; a = a + 1u) {
+        let da = d[a];
+        let di = f32(dims[a]);
+        if (abs(da) < 1e-12) {
+            if (g0[a] < 0.0 || g0[a] > di) {
+                return out;
+            }
+            continue;
+        }
+        var t0 = (0.0 - g0[a]) / da;
+        var t1 = (di - g0[a]) / da;
+        if (t0 > t1) {
+            let tmp = t0;
+            t0 = t1;
+            t1 = tmp;
+        }
+        if (t0 > t_exit || t1 < t_enter) {
+            return out;
+        }
+        if (t0 > t_enter) {
+            t_enter = t0;
+            entry_axis = i32(a);
+        }
+        t_exit = min(t_exit, t1);
+        if (t_enter > t_exit) {
+            return out;
+        }
+    }
+    let entry = g0 + d * t_enter;
+    var floor_cell = vec3<i32>(floor(entry));
+    if (floor_cell.x < 0) { floor_cell.x = 0; }
+    if (floor_cell.y < 0) { floor_cell.y = 0; }
+    if (floor_cell.z < 0) { floor_cell.z = 0; }
+    if (floor_cell.x >= i32(dims.x)) { floor_cell.x = i32(dims.x) - 1; }
+    if (floor_cell.y >= i32(dims.y)) { floor_cell.y = i32(dims.y) - 1; }
+    if (floor_cell.z >= i32(dims.z)) { floor_cell.z = i32(dims.z) - 1; }
     var step = select(vec3<i32>(-1), vec3<i32>(1), d > vec3<f32>(0.0));
+    if (textureLoad(voxels, floor_cell, 0).r != 0u) {
+        var axis_idx = entry_axis;
+        if (axis_idx < 0) {
+            axis_idx = 0;
+            if (abs(d.y) > abs(d.x) && abs(d.y) >= abs(d.z)) {
+                axis_idx = 1;
+            } else if (abs(d.z) > abs(d.x) && abs(d.z) > abs(d.y)) {
+                axis_idx = 2;
+            }
+        }
+        var normal = vec3<f32>(0.0);
+        if (axis_idx == 0) {
+            normal.x = -f32(step.x);
+        } else if (axis_idx == 1) {
+            normal.y = -f32(step.y);
+        } else {
+            normal.z = -f32(step.z);
+        }
+        out.hit = true;
+        out.normal = normal;
+        out.pos = p0 + (p1 - p0) * clamp(t_enter, 0.0, 1.0) + normal * 1e-3;
+        out.vel = bounce_velocity(v, normal, bounce);
+        return out;
+    }
     var t_max = vec3<f32>(1e30);
     var t_delta = vec3<f32>(1e30);
     if (abs(d.x) > 1e-12) {
         let bound = select(f32(floor_cell.x), f32(floor_cell.x + 1), d.x > 0.0);
-        t_max.x = (bound - g0.x) / d.x;
+        t_max.x = t_enter + (bound - entry.x) / d.x;
         t_delta.x = 1.0 / abs(d.x);
     }
     if (abs(d.y) > 1e-12) {
         let bound = select(f32(floor_cell.y), f32(floor_cell.y + 1), d.y > 0.0);
-        t_max.y = (bound - g0.y) / d.y;
+        t_max.y = t_enter + (bound - entry.y) / d.y;
         t_delta.y = 1.0 / abs(d.y);
     }
     if (abs(d.z) > 1e-12) {
         let bound = select(f32(floor_cell.z), f32(floor_cell.z + 1), d.z > 0.0);
-        t_max.z = (bound - g0.z) / d.z;
+        t_max.z = t_enter + (bound - entry.z) / d.z;
         t_delta.z = 1.0 / abs(d.z);
     }
     let max_steps = dims.x + dims.y + dims.z + 3u;
     for (var s = 0u; s < max_steps; s = s + 1u) {
         let t = min(t_max.x, min(t_max.y, t_max.z));
-        if (t > 1.0) {
+        if (t > t_exit) {
             return out;
         }
         var axis = 2u;
@@ -1673,9 +1781,6 @@ fn collide_voxels(p0: vec3<f32>, p1: vec3<f32>, v: vec3<f32>, bounce: f32) -> Hi
         }
         floor_cell[axis] = floor_cell[axis] + step[axis];
         t_max[axis] = t_max[axis] + t_delta[axis];
-        if (t < 0.0) {
-            continue;
-        }
         if (floor_cell.x < 0 || floor_cell.y < 0 || floor_cell.z < 0
             || floor_cell.x >= i32(dims.x) || floor_cell.y >= i32(dims.y) || floor_cell.z >= i32(dims.z)) {
             return out;
@@ -2216,10 +2321,12 @@ mod tests {
         // A segment that misses, and one parallel to a face.
         assert!(segment_box([0.0, 5.0, -5.0], [0.0, 5.0, 5.0], [-1.0; 3], [1.0; 3]).is_none());
         assert!(segment_box([0.0, 0.0, -5.0], [0.0, 0.0, 5.0], [-1.0; 3], [1.0; 3]).is_some());
+        // Starting inside has no entry face and matches the shader's miss.
+        assert!(segment_box([0.0; 3], [0.5; 3], [-1.0; 3], [1.0; 3]).is_none());
     }
 
     /// The voxel march stops at the first solid cell and reports the face it
-    /// crossed.
+    /// crossed, including when the segment starts outside the field.
     #[test]
     fn voxel_march_stops_at_the_first_solid_cell() {
         let mut field = ParticleVoxels {
@@ -2238,6 +2345,18 @@ mod tests {
             "at the x = 1 boundary: {}",
             hit.1
         );
+        let outside =
+            segment_voxels([-5.0, 0.5, 0.5], [3.5, 0.5, 0.5], &field).expect("enters the field");
+        assert_eq!(outside.0, [-1.0, 0.0, 0.0]);
+        assert!(
+            (outside.1 - 6.0 / 8.5).abs() < 1e-5,
+            "outside: {}",
+            outside.1
+        );
+        let embedded =
+            segment_voxels([1.5, 0.5, 0.5], [3.5, 0.5, 0.5], &field).expect("starts solid");
+        assert_eq!(embedded, ([-1.0, 0.0, 0.0], 0.0));
+        assert!(segment_voxels([-5.0, 5.0, 0.5], [5.0, 5.0, 0.5], &field).is_none());
         // All air: the segment exits without a hit.
         field.set_cells(vec![0, 0, 0, 0]);
         assert!(segment_voxels([0.5, 0.5, 0.5], [3.5, 0.5, 0.5], &field).is_none());

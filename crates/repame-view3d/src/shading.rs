@@ -210,7 +210,7 @@ pub fn material_fragment(model: &ShadingModel) -> Result<String, ShadingError> {
     body.push_str("        let sun = repame_direct_radiance(n, v, camera.light_dir, in.color, in.metallic, in.roughness, camera.light_color) * camera.diffuse;\n");
     body.push_str("        let points = repame_point_accum(in.world_pos, n, v, in.color, in.metallic, in.roughness, in.lit_flag);\n");
     body.push_str(
-        "        lit_in = vec4<f32>(in.color * camera.ambient + sun + probe + points, in.alpha);\n",
+        "        lit_in = vec4<f32>(in.color * camera.ambient + sun + probe + points + in.emissive, in.alpha);\n",
     );
     body.push_str("    }\n");
     for line in wgsl_program(model).lines() {
@@ -226,6 +226,8 @@ pub fn material_fragment(model: &ShadingModel) -> Result<String, ShadingError> {
     );
     body.push_str("    }\n");
     body.push_str("    var rgb = outColor.rgb;\n");
+    body.push_str("    let view_fog = clamp((in.view_depth - camera.fog_range.x) / max(camera.fog_range.y - camera.fog_range.x, 1e-6), 0.0, 1.0) * clamp(camera.fog.x, 0.0, 1.0) * in.lit_flag;\n");
+    body.push_str("    rgb = mix(rgb, camera.fog.yzw, view_fog);\n");
     body.push_str("    if (camera.render_params.x < 0.5) {\n");
     body.push_str(
         "        rgb = repame_tonemap(outColor.rgb, camera.fog_range.z, camera.fog_range.w);\n",
@@ -309,5 +311,13 @@ mod tests {
                 .expect("valid model")
                 .contains("GbufferOut")
         );
+    }
+
+    #[test]
+    fn forward_material_keeps_emissive_and_camera_fog() {
+        let fragment =
+            material_fragment(&ShadingModel::default()).expect("default model validates");
+        assert!(fragment.contains("+ in.emissive"), "{fragment}");
+        assert!(fragment.contains("camera.fog.yzw"), "{fragment}");
     }
 }

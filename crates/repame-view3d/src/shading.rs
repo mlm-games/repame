@@ -17,6 +17,7 @@ use crate::tev::wgsl_program;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadingUniform {
     pub kcolors: [[f32; 4]; 4],
+    pub tev_regs: [[f32; 4]; 4],
     pub ambient: f32,
     pub ao: f32,
     pub fog: [f32; 4],
@@ -34,6 +35,7 @@ impl ShadingUniform {
         }
         Self {
             kcolors,
+            tev_regs: model.tev_regs,
             ambient: model.ambient as f32,
             ao: model.ao,
             fog: [
@@ -170,6 +172,9 @@ impl ShadedBatch {
 /// frame state, not model state, so it has no place in that reference.
 pub fn material_fragment(model: &ShadingModel) -> Result<String, ShadingError> {
     model.validate()?;
+    if let Some(fragment) = model.forward_fragment {
+        return Ok(fragment.to_owned());
+    }
     let mut units: Vec<u8> = Vec::new();
     for stage in &model.stages {
         if !units.contains(&stage.tex_unit) {
@@ -275,4 +280,26 @@ pub fn gbuffer_fragment(model: &ShadingModel) -> Result<String, ShadingError> {
 /// Constant colors a model reads, for uniform packing.
 pub fn kcolor_view(model: &ShadingModel) -> &KColors {
     &model.kcolors
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A caller-supplied forward fragment replaces the lowered stage
+    /// program verbatim; the gbuffer path still lowers the stages.
+    #[test]
+    fn forward_fragment_replaces_the_lowered_program() {
+        let mut model = ShadingModel::default();
+        model.forward_fragment = Some("@fragment\nfn fs_main() {}\n");
+        assert_eq!(
+            material_fragment(&model).expect("valid model"),
+            "@fragment\nfn fs_main() {}\n"
+        );
+        assert!(
+            gbuffer_fragment(&model)
+                .expect("valid model")
+                .contains("GbufferOut")
+        );
+    }
 }

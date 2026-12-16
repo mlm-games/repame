@@ -7,14 +7,16 @@
 //! "The selected version doesn't support Features(TEXTURE_LEVELS)".
 //!
 //! On those devices we rewrite the source so samples use implicit LOD
-//! (`textureSample`), which every fragment stage supports. For ClearSleeper,
-//! which uploads every page fully resident (level 0), streamed-page samples are
-//! byte-identical to the explicit-level-0 sample. There is a quality trade-off
-//! on the fallback path: reflection probes lose roughness-based LOD and the
-//! prefilter loop uses implicit derivatives, so reflections are blurrier or
-//! less precise on old GL. Rendering still works everywhere; only fidelity
-//! changes. Modern GL 4.x and all browser devices also take the fallback path
-//! (conservative), costing the same fidelity there.
+//! (`textureSample`), which every fragment stage supports, and replace the
+//! probe's `textureNumLevels` query with a single-level constant — Naga gates
+//! that query on the same feature. For ClearSleeper, which uploads every page
+//! fully resident (level 0), streamed-page samples are byte-identical to the
+//! explicit-level-0 sample. There is a quality trade-off on the fallback path:
+//! reflection probes lose roughness-based LOD and the prefilter loop uses
+//! implicit derivatives, so reflections are blurrier or less precise on old
+//! GL. Rendering still works everywhere; only fidelity changes. Modern GL 4.x
+//! and all browser devices also take the fallback path (conservative), costing
+//! the same fidelity there.
 
 /// Whether explicit-LOD sampling (`textureSampleLevel`) is available.
 ///
@@ -68,7 +70,59 @@ pub fn without_explicit_lod(source: &str) -> String {
     // Probe / prefilter samples: `textureSampleLevel(tex, smp, coord, lod)` ->
     // `textureSample(tex, smp, coord)`.
     out = rewrite_calls(&out, "textureSampleLevel", "textureSample", 4);
+    // Naga requests TEXTURE_LEVELS for ImageQuery::NumLevels just as it does for
+    // explicit-LOD samples (naga/back/glsl/features.rs:530), so the reflection
+    // probe's `textureNumLevels` would otherwise fail translation on the same
+    // device. Assume a single level: the LOD it feeds is ignored by the
+    // implicit-LOD samples above.
+    out = replace_calls_with(&out, "textureNumLevels", "1u");
     out
+}
+
+/// Replace every identifier-boundary call to `from` with a fixed literal,
+/// dropping the whole argument list.
+fn replace_calls_with(source: &str, from: &str, replacement: &str) -> String {
+    let mut result = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(pos) = rest.find(from) {
+        let before_ok = pos == 0
+            || !rest[..pos]
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if !before_ok || !rest[pos + from.len()..].starts_with('(') {
+            let end = pos + from.len();
+            result.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
+        let open = pos + from.len();
+        let mut depth = 0i32;
+        let mut close = None;
+        for (i, c) in rest[open..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(open + i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close else {
+            result.push_str(rest);
+            rest = "";
+            break;
+        };
+        result.push_str(&rest[..pos]);
+        result.push_str(replacement);
+        rest = &rest[close + 1..];
+    }
+    result.push_str(rest);
+    result
 }
 
 /// Replace calls to `from` having exactly `arity` comma-separated top-level
@@ -175,6 +229,12 @@ mod tests {
         let src = "textureSampleLevel(probe_tex0, probe_smp, dir, lod)";
         let out = without_explicit_lod(src);
         assert!(out.contains("textureSample(probe_tex0, probe_smp, dir)"));
+    }
+
+    #[test]
+    fn rewrites_num_levels_query() {
+        let src = "let levels = max(textureNumLevels(a), textureNumLevels(b));";
+        assert_eq!(without_explicit_lod(src), "let levels = max(1u, 1u);");
     }
 
     #[test]

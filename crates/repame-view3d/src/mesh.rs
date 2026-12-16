@@ -74,6 +74,8 @@ pub struct MeshGroup {
     /// Hazard: uvs without an uploaded page sample empty texels
     /// (transparent black that discards). Upload the page or strip uvs.
     pub colors: Vec<[f32; 3]>,
+    /// Per-vertex alpha, parallel to `positions`. Empty broadcasts `alpha`.
+    pub alphas: Vec<f32>,
     /// Per-vertex normals, unit length, world space. Empty = unlit.
     pub normals: Vec<[f32; 3]>,
     /// Per-vertex uvs, 0..1, y-down. Empty = untextured.
@@ -101,6 +103,10 @@ pub struct MeshGroup {
     pub indices: Vec<u32>,
     /// Opaque geometry occludes when true. False draws on top.
     pub depth_test: bool,
+    /// Depth-only prepass: writes depth with no colour, for depth-gated
+    /// transparent draws that must occlude what is behind them.
+    pub depth_only: bool,
+    pub background: bool,
     /// Which faces this group culls. Defaults to back faces.
     pub cull_mode: CullMode,
 }
@@ -110,6 +116,7 @@ impl Default for MeshGroup {
         Self {
             positions: Vec::new(),
             colors: Vec::new(),
+            alphas: Vec::new(),
             normals: Vec::new(),
             uvs: Vec::new(),
             texture_page: 0,
@@ -124,6 +131,8 @@ impl Default for MeshGroup {
             material_index: usize::MAX,
             indices: Vec::new(),
             depth_test: false,
+            depth_only: false,
+            background: false,
             cull_mode: CullMode::default(),
         }
     }

@@ -196,11 +196,12 @@ fn arg_value(
 /// Runs the stage program over an incoming color.
 ///
 /// The rasterized color is register 0 at the first stage (the hardware's
-/// `prev` register), registers 0..2 start at zero, and every stage reads the
-/// register file before writing its color and alpha destinations. The result
+/// `prev` register), registers 1..3 start at the model's `tev_regs`, and
+/// every stage reads the register file before writing its color and alpha
+/// destinations. The result
 /// is the last stage's computed channels, wherever they landed.
 pub fn evaluate_stages(model: &ShadingModel, incoming: Rgba, texels: &[Option<TexInput>]) -> Rgba {
-    let mut regs = [[0.0_f32; 4]; 4];
+    let mut regs = model.tev_regs;
     regs[0] = incoming;
     let mut last = incoming;
     for stage in &model.stages {
@@ -516,7 +517,7 @@ fn alpha_test_wgsl(test: &AlphaTest) -> String {
 /// discards the fragments the test rejects.
 pub fn wgsl_program(model: &ShadingModel) -> String {
     let mut body = String::from(
-        "var tev_regs: array<vec4<f32>, 4> = array<vec4<f32>, 4>(lit_in, vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));\n",
+        "var tev_regs: array<vec4<f32>, 4> = array<vec4<f32>, 4>(lit_in, material.tev_regs[1], material.tev_regs[2], material.tev_regs[3]);\n",
     );
     body.push_str("var tev_out: vec4<f32> = lit_in;\n");
     for (stage_index, stage) in model.stages.iter().enumerate() {
@@ -654,6 +655,29 @@ mod tests {
         assert!(
             wgsl.contains("tev_regs[1].a"),
             "A0 must lower to register 0's alpha: {wgsl}"
+        );
+    }
+
+    /// Registers 1..3 start at the model's `tev_regs`, so a first stage that
+    /// reads `R0` before anything writes it sees the constant the material
+    /// carried in, on both the CPU evaluator and the WGSL.
+    #[test]
+    fn initial_registers_seed_from_the_model() {
+        let mut model = ShadingModel::default();
+        model.tev_regs[1] = [0.25, 0.5, 0.75, 1.0];
+        let mut stage = TevStage::with_mode(0, TevMode::Modulate);
+        stage.color_op = TevOp::Add;
+        stage.color_arg = [TevArg::Reg0, TevArg::Zero, TevArg::Zero, TevArg::Zero];
+        stage.alpha_arg = [TevArg::Zero, TevArg::Zero, TevArg::Zero, TevArg::One];
+        model.stages = vec![stage];
+
+        let out = evaluate_stages(&model, [0.9, 0.9, 0.9, 1.0], &[]);
+        assert_eq!(out, [0.25, 0.5, 0.75, 1.0], "R0 must start at tev_regs[1]");
+
+        let wgsl = wgsl_program(&model);
+        assert!(
+            wgsl.contains("material.tev_regs[1]"),
+            "R0 must seed from the material uniform: {wgsl}"
         );
     }
 }

@@ -12,6 +12,7 @@
 //! post.color (Fullscreen)      scene + bloom * intensity
 //! post.dof (Fullscreen)        depth-of-field, aux = post.depth
 //! post.motionblur (Fullscreen) camera motion blur, aux = post.depth
+//! post.tonemap (Fullscreen)    exposure + tone curve (HDR chains)
 //! post.fxaa (Fullscreen)       FXAA, presents
 //! ```
 //!
@@ -25,10 +26,12 @@
 //! | Motion blur | 1 | up to 16 taps |
 //! | FXAA | 1 | 5 taps + early out |
 //!
-//! Bloom operates on the tone-mapped LDR scene buffer, because the viewport
-//! has no HDR scene target yet; a threshold above 1.0 therefore cannot be
-//! reached and bloom keys off the top of the display range instead. Moving to
-//! an HDR scene target later only changes the source texture, not this chain.
+//! When the callback target is `Rgba16Float` (Repose working-space mode),
+//! the scene pass and every post target keep that format: scene shaders write
+//! linear HDR radiance, bloom/fog composite it before the tonemap stage, and
+//! the final display OETF runs in the renderer. On LDR targets the scene
+//! shaders keep tonemapping in-shader and bloom thresholds the display-range
+//! buffer, as before.
 //!
 //! Depth of field and motion blur need the depth/velocity pass. Motion blur is
 //! *camera* motion blur: the velocity is the reprojection delta between the
@@ -44,6 +47,7 @@ use crate::pass::{
     MAX_PASS_TARGETS, PassError, PassKind, RenderPass, RenderTarget, RenderTargetFormat,
     TargetSemantics,
 };
+use crate::render::TonemapMethod;
 use crate::skin::{GpuSkinning, strip_skin_palette};
 
 /// Kind of screen-space effect one [`PostStage`] runs.
@@ -68,6 +72,8 @@ pub enum PostEffect {
     Fxaa,
     /// Ray-marched participating media; `aux` holds view depth in `.r`.
     VolumetricFog,
+    /// Exposure and tone curve from linear radiance to display-linear colour.
+    Tonemap,
 }
 
 impl PostEffect {
@@ -82,6 +88,7 @@ impl PostEffect {
             Self::MotionBlur => 6.0,
             Self::Fxaa => 7.0,
             Self::VolumetricFog => 8.0,
+            Self::Tonemap => 9.0,
         }
     }
 }
@@ -220,10 +227,9 @@ impl Default for FxaaSettings {
 /// view ray, accumulating an emission-absorption integral with a height
 /// density profile (`density * exp(-height_falloff * max(y - height_base, 0))`)
 /// and a cheap single-scatter phase term toward the frame's sun. It is applied
-/// after bloom/DOF/motion blur (it reads neither) and before anti-aliasing, on
-/// the tone-mapped scene buffer, so it composites in display space rather than
-/// radiance; moving the chain to an HDR target later changes the sampled
-/// source, not this stage.
+/// after bloom/DOF/motion blur (it reads neither), before tonemap and
+/// anti-aliasing: on HDR targets it composites in linear radiance before the
+/// tonemap stage; on LDR targets it runs in display space.
 ///
 /// Cost: one full-screen pass, `steps` samples and one dependent read per
 /// sample; `steps` is clamped to `1..=64` and defaults to 24.
@@ -312,6 +318,26 @@ impl AntiAliasing {
     }
 }
 
+/// Exposure and tone curve applied by a post-process [`PostEffect::Tonemap`]
+/// stage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TonemapSettings {
+    /// Exposure applied before the tone curve. Non-positive or non-finite
+    /// values fall back to 1.0.
+    pub exposure: f32,
+    /// Tone curve applied after exposure.
+    pub method: TonemapMethod,
+}
+
+impl Default for TonemapSettings {
+    fn default() -> Self {
+        Self {
+            exposure: 1.0,
+            method: TonemapMethod::Reinhard,
+        }
+    }
+}
+
 /// Frame-scoped post-process configuration.
 ///
 /// All fields default to off, so `PostProcess::default()` plans nothing and the
@@ -324,6 +350,11 @@ pub struct PostProcess {
     pub anti_alias: AntiAliasing,
     /// Participating-media fog (ray-marched); `None` is off.
     pub fog: Option<VolumetricFogSettings>,
+    /// Tonemap stage. The viewport fills this from the frame light when the
+    /// render target is `Rgba16Float`; scene shaders then write linear
+    /// radiance and bloom/fog run before the tone curve. `None` keeps the
+    /// legacy in-shader tonemap on LDR targets.
+    pub tonemap: Option<TonemapSettings>,
     /// Previous frame's view-projection, for camera motion vectors. `None`
     /// makes the viewport use its own per-viewport history instead.
     pub previous_view_proj: Option<Mat4>,
@@ -337,6 +368,7 @@ impl Default for PostProcess {
             motion_blur: None,
             anti_alias: AntiAliasing::Off,
             fog: None,
+            tonemap: None,
             previous_view_proj: None,
         }
     }
@@ -351,6 +383,7 @@ impl PostProcess {
             motion_blur: None,
             anti_alias: AntiAliasing::Fxaa(FxaaSettings::default()),
             fog: None,
+            tonemap: None,
             previous_view_proj: None,
         }
     }
@@ -362,6 +395,7 @@ impl PostProcess {
             || self.motion_blur.is_some_and(|m| m.strength > 0.0)
             || self.anti_alias.is_active()
             || self.fog.is_some_and(|f| f.is_active())
+            || self.tonemap.is_some()
     }
 
     /// True when the depth/velocity pass is needed.
@@ -566,6 +600,30 @@ impl PostProcess {
             current_pass = passes.len() - 1;
         }
 
+        // Tonemap, after the linear-radiance stages and before AA.
+        if let Some(settings) = self.tonemap {
+            let exposure = if settings.exposure.is_finite() && settings.exposure > 0.0 {
+                settings.exposure
+            } else {
+                1.0
+            };
+            let target = "post.tonemap".to_string();
+            passes.push(post_pass(
+                &current,
+                target.clone(),
+                [scene_w, scene_h],
+                batch_format,
+                PostStage::new(
+                    PostEffect::Tonemap,
+                    [exposure, settings.method.index(), 0.0, 0.0],
+                    [0.0; 4],
+                ),
+                None,
+            ));
+            current = target;
+            current_pass = passes.len() - 1;
+        }
+
         // Anti-aliasing, last, and the pass that presents.
         if let AntiAliasing::Fxaa(fxaa) = self.anti_alias {
             let stage = PostStage::new(
@@ -639,6 +697,18 @@ pub struct PostChain {
     pub scene_pass: u32,
     /// 1-based pass index of the depth/velocity target, when planned.
     pub depth_pass: Option<u32>,
+}
+
+impl PostChain {
+    /// Whether the chain contains a [`PostEffect::Tonemap`] stage, so scene
+    /// shaders should defer tonemapping with
+    /// [`SceneBatch::set_tonemap_in_post`](crate::SceneBatch::set_tonemap_in_post).
+    pub fn has_tonemap(&self) -> bool {
+        self.passes.iter().any(|pass| {
+            pass.post
+                .is_some_and(|stage| stage.effect == PostEffect::Tonemap)
+        })
+    }
 }
 
 fn post_pass(
@@ -945,6 +1015,48 @@ fn fxaa(uv: vec2<f32>) -> vec3<f32> {    let t = post.texel.xy;
     return rgbB;
 }
 
+fn repame_pbr_neutral(c: vec3<f32>) -> vec3<f32> {
+    let start_compression = 0.8 - 0.04;
+    let desaturation = 0.15;
+    var color = c;
+    let x = min(color.r, min(color.g, color.b));
+    let offset = select(0.04, x - 6.25 * x * x, x < 0.08);
+    color = color - vec3<f32>(offset);
+    let peak = max(color.r, max(color.g, color.b));
+    if (peak < start_compression) {
+        return color;
+    }
+    let d = 1.0 - start_compression;
+    let new_peak = 1.0 - d * d / (peak + d - start_compression);
+    color = color * (new_peak / peak);
+    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
+    return mix(color, vec3<f32>(new_peak), g);
+}
+
+fn repame_aces(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn repame_tonemap_post(c: vec3<f32>, exposure: f32, method: f32) -> vec3<f32> {
+    let m = i32(round(method));
+    if (m == 0) {
+        return c;
+    }
+    if (m == 2) {
+        return repame_pbr_neutral(c * exposure);
+    }
+    let reinhard = (c * exposure) / (c * (exposure - 1.0) + vec3<f32>(1.0));
+    if (m == 3) {
+        return repame_aces(c * exposure);
+    }
+    return reinhard;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let mode = post.stage.x;
@@ -971,8 +1083,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         rgb = motion_blur(in.uv);
     } else if (mode < 7.5) {
         rgb = fxaa(in.uv);
-    } else {
+    } else if (mode < 8.5) {
         rgb = volumetric_fog(in.uv);
+    } else {
+        rgb = repame_tonemap_post(rgb, post.params.x, post.params.y);
     }
     return vec4<f32>(rgb, 1.0);
 }
@@ -1234,9 +1348,24 @@ mod tests {
         }
     }
 
+    fn validates(label: &str, src: &str) {
+        let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| {
+            panic!("{label} does not parse: {e:?}");
+        });
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{label} does not validate: {e:?}"));
+    }
+
     #[test]
     fn post_shaders_parse() {
         parses("POST_WGSL", POST_WGSL);
+        validates("POST_WGSL", POST_WGSL);
+        assert!(POST_WGSL.contains("repame_tonemap_post("));
+        assert!(POST_WGSL.contains("mode < 8.5"));
         parses("DEPTH_VELOCITY_WGSL", DEPTH_VELOCITY_WGSL);
         parses(
             "depth_velocity_shader(supported)",
@@ -1292,6 +1421,7 @@ mod tests {
             anti_alias: AntiAliasing::Fxaa(FxaaSettings::default()),
             fog: Some(VolumetricFogSettings::default()),
             previous_view_proj: None,
+            tonemap: None,
         };
         let chain = post
             .plan([1920, 1080], RenderTargetFormat::Rgba8UnormSrgb)
@@ -1398,6 +1528,47 @@ mod tests {
         assert_eq!(PostEffect::MotionBlur.mode(), 6.0);
         assert_eq!(PostEffect::Fxaa.mode(), 7.0);
         assert_eq!(PostEffect::VolumetricFog.mode(), 8.0);
+        assert_eq!(PostEffect::Tonemap.mode(), 9.0);
+    }
+
+    #[test]
+    fn hdr_chain_tonemaps_after_bloom_before_aa() {
+        let post = PostProcess {
+            bloom: Some(BloomSettings::default()),
+            anti_alias: AntiAliasing::Fxaa(FxaaSettings::default()),
+            tonemap: Some(TonemapSettings {
+                exposure: 2.0,
+                method: TonemapMethod::Aces,
+            }),
+            ..Default::default()
+        };
+        let chain = post
+            .plan([320, 180], RenderTargetFormat::Rgba16Float)
+            .expect("plans")
+            .expect("active");
+        assert!(chain.has_tonemap());
+        assert!(
+            chain
+                .passes
+                .iter()
+                .all(|p| p.target.format == RenderTargetFormat::Rgba16Float)
+        );
+        let position = |effect: PostEffect| {
+            chain
+                .passes
+                .iter()
+                .position(|p| p.post.is_some_and(|s| s.effect == effect))
+                .expect("stage planned")
+        };
+        let bloom = position(PostEffect::BloomPrefilter);
+        let tonemap = position(PostEffect::Tonemap);
+        let fxaa = position(PostEffect::Fxaa);
+        assert!(bloom < tonemap && tonemap < fxaa);
+        let stage = chain.passes[tonemap].post.unwrap();
+        assert_eq!(stage.params[0], 2.0);
+        assert_eq!(stage.params[1], TonemapMethod::Aces.index());
+        assert_eq!(chain.passes[fxaa].source.as_deref(), Some("post.tonemap"));
+        assert!(chain.passes.last().unwrap().presents);
     }
 
     /// Fog settings clamp into the shader's ranges and pack into the two

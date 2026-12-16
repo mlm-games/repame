@@ -206,11 +206,12 @@ pub fn material_fragment(model: &ShadingModel) -> Result<String, ShadingError> {
     body.push_str("    if (in.lit_flag > 0.5) {\n");
     body.push_str("        let n = normalize(in.normal);\n");
     body.push_str("        let v = normalize(camera.cam_pos - in.world_pos);\n");
-    body.push_str("        let ndl = max(dot(n, camera.light_dir), 0.0);\n");
     body.push_str("        let probe = repame_probe(in.world_pos, n, v, in.color, in.metallic, in.roughness);\n");
-    body.push_str("        let point_spec_pow = mix(256.0, 8.0, clamp(in.roughness, 0.0, 1.0));\n");
-    body.push_str("        let points = repame_point_accum(in.world_pos, n, v, in.color, in.metallic, in.roughness, in.lit_flag, point_spec_pow);\n");
-    body.push_str("        lit_in = vec4<f32>(in.color * (camera.ambient + camera.light_color * ndl * camera.diffuse) + probe + points, in.alpha);\n");
+    body.push_str("        let sun = repame_direct_radiance(n, v, camera.light_dir, in.color, in.metallic, in.roughness, camera.light_color) * camera.diffuse;\n");
+    body.push_str("        let points = repame_point_accum(in.world_pos, n, v, in.color, in.metallic, in.roughness, in.lit_flag);\n");
+    body.push_str(
+        "        lit_in = vec4<f32>(in.color * camera.ambient + sun + probe + points, in.alpha);\n",
+    );
     body.push_str("    }\n");
     for line in wgsl_program(model).lines() {
         if !line.trim().is_empty() {
@@ -222,9 +223,12 @@ pub fn material_fragment(model: &ShadingModel) -> Result<String, ShadingError> {
     body.push_str(
         "    outColor = mix(outColor, vec4<f32>(material.fog.rgb, outColor.a), fog_t);\n",
     );
+    body.push_str("    var rgb = outColor.rgb;\n");
+    body.push_str("    if (camera.render_params.x < 0.5) {\n");
     body.push_str(
-        "    let rgb = repame_tonemap(outColor.rgb, camera.fog_range.z, camera.fog_range.w);\n",
+        "        rgb = repame_tonemap(outColor.rgb, camera.fog_range.z, camera.fog_range.w);\n",
     );
+    body.push_str("    }\n");
     body.push_str("    outColor = vec4<f32>(rgb, outColor.a);\n");
     Ok(format!(
         "@fragment\nfn fs_main(in: VsOut) -> @location(0) vec4<f32> {{\n{body}    return outColor;\n}}\n"

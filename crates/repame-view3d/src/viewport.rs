@@ -157,8 +157,13 @@ pub struct Frame3d {
     /// post-process chain.
     pub attributes: Option<crate::CameraAttributes>,
     /// Post-process + anti-aliasing. `None` (default) keeps the legacy single
-    /// scene pass; `Some` plans the bloom/DOF/motion-blur/FXAA chain and
-    /// renders the scene into it (see [`crate::postfx::PostProcess`]).
+    /// scene pass; `Some` plans the bloom/DOF/motion-blur/fog/tonemap/FXAA
+    /// chain and renders the scene into it (see
+    /// [`crate::postfx::PostProcess`]). Enable Repose working-space mode
+    /// (`set_working_space(true)`) so the callback target is `Rgba16Float`:
+    /// the viewport then defers tonemapping to the chain and keeps HDR
+    /// radiance through bloom and fog; on LDR targets the scene shaders keep
+    /// tonemapping in-shader.
     pub post: Option<crate::PostProcess>,
     /// GPU particle systems for this frame. `None` (default) skips the
     /// simulation and the billboard draws entirely; `Some` runs one compute
@@ -964,7 +969,7 @@ impl GpuViewport3d {
                         crate::GpuClusters::from_downlevel_flags(capabilities.flags)
                     })
             })
-            .unwrap_or(crate::GpuClusters::Supported)
+            .unwrap_or(crate::GpuClusters::Unsupported)
     }
 }
 
@@ -1060,9 +1065,9 @@ impl WgpuCallback for GpuViewport3d {
         batch.set_camera(view_proj);
         batch.set_camera_pos(eye.into());
         batch.set_camera_forward(self.input.cam.forward().into());
-        let mut light = self.input.light;
+        let mut effective_light = self.input.light;
         if let Some(attributes) = &self.input.attributes {
-            attributes.apply_to(&mut light);
+            attributes.apply_to(&mut effective_light);
         }
         match &self.input.rig {
             Some(rig) => {
@@ -1070,6 +1075,7 @@ impl WgpuCallback for GpuViewport3d {
                 if let Some(attributes) = &self.input.attributes {
                     attributes.apply_to(&mut rig.sun);
                 }
+                effective_light = rig.sun;
                 let [near, far] = self.input.clip.unwrap_or([crate::NEAR, crate::FAR]);
                 batch.set_rig_clipped(
                     &rig,
@@ -1081,7 +1087,7 @@ impl WgpuCallback for GpuViewport3d {
                 );
             }
             None => {
-                batch.set_light(light);
+                batch.set_light(effective_light);
                 batch.set_shadow(
                     self.input.shadow,
                     self.input.cam.target.into(),
@@ -1116,6 +1122,15 @@ impl WgpuCallback for GpuViewport3d {
         }
         let batch_format = crate::pass::RenderTargetFormat::from_wgpu(screen.target_format)
             .unwrap_or(crate::pass::RenderTargetFormat::Rgba8UnormSrgb);
+        if batch_format == crate::pass::RenderTargetFormat::Rgba16Float
+            && let Some(post) = post.as_mut()
+            && post.tonemap.is_none()
+        {
+            post.tonemap = Some(crate::TonemapSettings {
+                exposure: effective_light.exposure,
+                method: effective_light.tonemap,
+            });
+        }
         let chain = match post.as_ref().map(|post| post.plan([w, h], batch_format)) {
             Some(Ok(chain)) => chain,
             Some(Err(err)) => {
@@ -1127,9 +1142,11 @@ impl WgpuCallback for GpuViewport3d {
         // The scene renders into the plan's first pass when a post chain is
         // active, otherwise into the shared offscreen scene target.
         let scene_pass = chain.as_ref().map_or(0, |chain| chain.scene_pass);
+        let tonemap_in_post = chain.as_ref().is_some_and(|chain| chain.has_tonemap());
         if chain.is_some() {
             batch.set_post(post);
         }
+        batch.set_tonemap_in_post(tonemap_in_post);
         // The GPU feed is a device capability: compute shaders for the chain
         // and the phase-two test, indirect execution for the args it writes.
         // Resolved here and staged on the batch, so a device without it

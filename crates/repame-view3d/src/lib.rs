@@ -136,14 +136,15 @@ pub use pipeline_cache_io::{
 pub use postfx::{
     AntiAliasing, BloomSettings, DEPTH_TARGET, DofSettings, FxaaSettings, MAX_BLOOM_LEVELS,
     MotionBlurSettings, PostChain, PostEffect, PostError, PostProcess, PostStage, SCENE_TARGET,
-    VolumetricFogSettings, bloom_pyramid, coc_radius, fxaa_direction, fxaa_edge_applies, fxaa_luma,
+    TonemapSettings, VolumetricFogSettings, bloom_pyramid, coc_radius, fxaa_direction,
+    fxaa_edge_applies, fxaa_luma,
 };
 pub use reflection::{
     MAX_PROBE_RESOLUTION, MAX_PROBES, MIN_PROBE_RESOLUTION, ProbeError, ProbeSettings, probe_weight,
 };
 pub use render::{
     BatchDesc, LightRig, MAX_RESIDENT_PAGES, MipUpload, SceneBatch, SceneFilter, SceneLight,
-    SceneUpload,
+    SceneUpload, TonemapMethod,
 };
 pub use render::{
     bind_texture_page, last_gpu_timing, load_pipeline_cache, paint_scene_with_id,

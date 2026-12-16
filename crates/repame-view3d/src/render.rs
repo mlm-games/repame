@@ -30,6 +30,15 @@ fn repame_pbr_neutral(c: vec3<f32>) -> vec3<f32> {
 // black, turning dither into visible speckle. Dither belongs after the
 // display encode, which means a framework-owned resolve into a non-sRGB
 // target, not a few lines in this shader.
+fn repame_aces(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 fn repame_tonemap(c: vec3<f32>, exposure: f32, method: f32) -> vec3<f32> {
     let m = i32(round(method));
     if (m == 0) {
@@ -38,7 +47,11 @@ fn repame_tonemap(c: vec3<f32>, exposure: f32, method: f32) -> vec3<f32> {
     if (m == 2) {
         return repame_pbr_neutral(c * exposure);
     }
-    return (c * exposure) / (c * (exposure - 1.0) + vec3<f32>(1.0));
+    let reinhard = (c * exposure) / (c * (exposure - 1.0) + vec3<f32>(1.0));
+    if (m == 3) {
+        return repame_aces(c * exposure);
+    }
+    return reinhard;
 }
 
 struct Camera {
@@ -87,6 +100,8 @@ struct Camera {
     probe_params: array<vec4<f32>, 4>,
     // (near, far, cluster enabled, cube caster slot + 1).
     cluster_params: vec4<f32>,
+    // (defer tonemap to post, 0, 0, 0).
+    render_params: vec4<f32>,
 };
 
 struct SkinPalette {
@@ -339,9 +354,14 @@ fn repame_probe(
         let spec_lod = clamp(roughness, 0.0, 1.0) * (max_lod - 1.0);
         let cube = repame_probe_cube(i, reflection, spec_lod);
         let irradiance = repame_probe_cube(i, n, max_lod);
+        let m = clamp(metallic, 0.0, 1.0);
+        let rough = clamp(roughness, 0.0, 1.0);
+        let f0 = mix(vec3<f32>(0.04), base, m);
         let fresnel = pow(1.0 - max(dot(n, v), 0.0), 5.0);
-        let specular = params.z * mix(0.15, 1.0, fresnel) * (1.0 - clamp(roughness, 0.0, 1.0));
-        acc = acc + (irradiance * base * (1.0 - metallic) * params.y + cube * vec3<f32>(specular)) * weight;
+        let f = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * fresnel;
+        let diffuse_ibl = irradiance * base * (1.0 - m) * params.y;
+        let specular_ibl = cube * f * params.z * (1.0 - rough);
+        acc = acc + (diffuse_ibl + specular_ibl) * weight;
     }
     return acc;
 }
@@ -375,13 +395,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     let n = normalize(in.normal);
     let v = normalize(camera.cam_pos - in.world_pos);
-    let ndl = max(dot(n, camera.light_dir), 0.0);
-    let diffuse = base * (1.0 - in.metallic) * ndl * camera.diffuse;
-    let h = normalize(camera.light_dir + v);
-    let spec_pow = mix(256.0, 8.0, clamp(in.roughness, 0.0, 1.0));
-    let spec = mix(camera.light_color, base, in.metallic)
-        * pow(max(dot(n, h), 0.0), spec_pow)
-        * (1.0 - in.roughness) * camera.diffuse;
     var shadow: f32 = 1.0;
     if (in.lit_flag > 0.5 && camera.shadow_params.y > 0.5) {
         let light_clip = camera.shadow_vp * vec4<f32>(in.world_pos, 1.0);
@@ -440,15 +453,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         in.metallic,
         in.roughness,
         in.lit_flag,
-        spec_pow,
     );
     let probe = repame_probe(in.world_pos, n, v, base, in.metallic, in.roughness) * in.lit_flag;
-    let lit = base * camera.ambient + (camera.light_color * diffuse + spec) * shadow + point_accum + in.emissive + probe;
+    let sun = repame_direct_radiance(
+        n, v, camera.light_dir, base, in.metallic, in.roughness, camera.light_color) * camera.diffuse;
+    let lit = base * camera.ambient + sun * shadow + point_accum + in.emissive + probe;
     var rgb = mix(base, lit, in.lit_flag);
     let dist = in.view_depth;
     let fog_t = clamp((dist - camera.fog_range.x) / max(camera.fog_range.y - camera.fog_range.x, 1e-6), 0.0, 1.0) * clamp(camera.fog.x, 0.0, 1.0);
     rgb = mix(rgb, camera.fog.yzw, fog_t * in.lit_flag);
-    rgb = repame_tonemap(rgb, camera.fog_range.z, camera.fog_range.w);
+    if (camera.render_params.x < 0.5) {
+        rgb = repame_tonemap(rgb, camera.fog_range.z, camera.fog_range.w);
+    }
     return vec4<f32>(rgb, alpha);
 }
 "#;
@@ -589,6 +605,7 @@ struct Camera {
     probe_pos: array<vec4<f32>, 4>,
     probe_params: array<vec4<f32>, 4>,
     cluster_params: vec4<f32>,
+    render_params: vec4<f32>,
 };
 
 @group(0) @binding(0) var albedo_tex: texture_2d<f32>;
@@ -632,6 +649,15 @@ fn repame_pbr_neutral(c: vec3<f32>) -> vec3<f32> {
     return mix(color, vec3<f32>(new_peak), g);
 }
 
+fn repame_aces(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 fn repame_tonemap(c: vec3<f32>, exposure: f32, method: f32) -> vec3<f32> {
     let m = i32(round(method));
     if (m == 0) {
@@ -640,7 +666,11 @@ fn repame_tonemap(c: vec3<f32>, exposure: f32, method: f32) -> vec3<f32> {
     if (m == 2) {
         return repame_pbr_neutral(c * exposure);
     }
-    return (c * exposure) / (c * (exposure - 1.0) + vec3<f32>(1.0));
+    let reinhard = (c * exposure) / (c * (exposure - 1.0) + vec3<f32>(1.0));
+    if (m == 3) {
+        return repame_aces(c * exposure);
+    }
+    return reinhard;
 }
 
 fn repame_probe_weight(distance: f32, range: f32) -> f32 {
@@ -699,9 +729,14 @@ fn repame_probe(
         let spec_lod = clamp(roughness, 0.0, 1.0) * (max_lod - 1.0);
         let cube = repame_probe_cube(i, reflection, spec_lod);
         let irradiance = repame_probe_cube(i, n, max_lod);
+        let m = clamp(metallic, 0.0, 1.0);
+        let rough = clamp(roughness, 0.0, 1.0);
+        let f0 = mix(vec3<f32>(0.04), base, m);
         let fresnel = pow(1.0 - max(dot(n, v), 0.0), 5.0);
-        let specular = params.z * mix(0.15, 1.0, fresnel) * (1.0 - clamp(roughness, 0.0, 1.0));
-        acc = acc + (irradiance * base * (1.0 - metallic) * params.y + cube * vec3<f32>(specular)) * weight;
+        let f = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * fresnel;
+        let diffuse_ibl = irradiance * base * (1.0 - m) * params.y;
+        let specular_ibl = cube * f * params.z * (1.0 - rough);
+        acc = acc + (diffuse_ibl + specular_ibl) * weight;
     }
     return acc;
 }
@@ -806,14 +841,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    let ndl = max(dot(n, camera.light_dir), 0.0);
-    let diffuse = base * (1.0 - metallic) * ndl * camera.diffuse;
-    let h = normalize(camera.light_dir + v);
-    let spec_pow = mix(256.0, 8.0, roughness);
-    let spec = mix(camera.light_color, base, metallic)
-        * pow(max(dot(n, h), 0.0), spec_pow)
-        * (1.0 - roughness) * camera.diffuse;
-
     let point_accum = repame_point_accum(
         world_pos,
         n,
@@ -822,25 +849,75 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         metallic,
         roughness,
         lit_flag,
-        spec_pow,
     );
 
     let emissive = g_emissive.rgb;
     let probe = repame_probe(world_pos, n, v, base, metallic, roughness) * lit_flag;
-    let lit = base * camera.ambient + (camera.light_color * diffuse + spec) * shadow
-        + point_accum + emissive + probe;
+    let sun = repame_direct_radiance(
+        n, v, camera.light_dir, base, metallic, roughness, camera.light_color) * camera.diffuse;
+    let lit = base * camera.ambient + sun * shadow + point_accum + emissive + probe;
     var rgb = mix(base, lit, lit_flag);
     let fog_t = clamp((view_depth - camera.fog_range.x)
         / max(camera.fog_range.y - camera.fog_range.x, 1e-6), 0.0, 1.0)
         * clamp(camera.fog.x, 0.0, 1.0);
     rgb = mix(rgb, camera.fog.yzw, fog_t * lit_flag);
-    rgb = repame_tonemap(rgb, camera.fog_range.z, camera.fog_range.w);
+    if (camera.render_params.x < 0.5) {
+        rgb = repame_tonemap(rgb, camera.fog_range.z, camera.fog_range.w);
+    }
     return vec4<f32>(rgb, albedo.a);
 }
 "#;
 
 fn point_light_shade_wgsl() -> &'static str {
     r#"
+fn repame_ggx_distribution(ndoth: f32, roughness: f32) -> f32 {
+    let a = max(roughness * roughness, 0.0016);
+    let a2 = a * a;
+    let d = ndoth * ndoth * (a2 - 1.0) + 1.0;
+    return a2 / max(3.14159265 * d * d, 1e-6);
+}
+
+fn repame_ggx_visibility(ndotv: f32, ndotl: f32, roughness: f32) -> f32 {
+    let r = roughness + 1.0;
+    let k = r * r * 0.125;
+    let gv = ndotv / max(ndotv * (1.0 - k) + k, 1e-6);
+    let gl = ndotl / max(ndotl * (1.0 - k) + k, 1e-6);
+    return gv * gl / max(4.0 * ndotv * ndotl, 1e-5);
+}
+
+fn repame_schlick_fresnel(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
+    let f = pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
+    return f0 + (vec3<f32>(1.0) - f0) * f;
+}
+
+fn repame_direct_radiance(
+    n: vec3<f32>,
+    v: vec3<f32>,
+    l: vec3<f32>,
+    base: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    light_color: vec3<f32>,
+) -> vec3<f32> {
+    let ndotl = max(dot(n, l), 0.0);
+    if (ndotl <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let m = clamp(metallic, 0.0, 1.0);
+    let r = clamp(roughness, 0.04, 1.0);
+    let ndotv = max(dot(n, v), 1e-4);
+    let h = normalize(v + l);
+    let ndoth = max(dot(n, h), 0.0);
+    let vdoth = max(dot(v, h), 0.0);
+    let f0 = mix(vec3<f32>(0.04), base, m);
+    let f = repame_schlick_fresnel(vdoth, f0);
+    let d = repame_ggx_distribution(ndoth, r);
+    let vis = repame_ggx_visibility(ndotv, ndotl, r);
+    let specular = d * vis * f;
+    let diffuse = base * (1.0 - m) * ndotl;
+    return (diffuse + specular * ndotl) * light_color;
+}
+
 fn repame_point_shade(
     lpos: vec3<f32>,
     lcol: vec3<f32>,
@@ -853,7 +930,6 @@ fn repame_point_shade(
     metallic: f32,
     roughness: f32,
     lit_flag: f32,
-    spec_pow: f32,
     use_cube: bool,
 ) -> vec3<f32> {
     let to_light = lpos - world_pos;
@@ -863,7 +939,6 @@ fn repame_point_shade(
     }
     let ldir = to_light / dist;
     let atten = linten / (dist * dist + 1.0);
-    let pndl = max(dot(n, ldir), 0.0);
     var pshadow: f32 = 1.0;
     if (use_cube && camera.point_params.y > 0.5 && lit_flag > 0.5) {
         let cube_uv = normalize(-to_light);
@@ -871,12 +946,8 @@ fn repame_point_shade(
         let lit_s = textureSampleCompareLevel(point_tex, point_smp, cube_uv, ref_depth);
         pshadow = mix(1.0, lit_s, camera.point_params.w);
     }
-    let pdiff = base * (1.0 - metallic) * pndl * atten;
-    let ph = normalize(ldir + v);
-    let pspec = mix(lcol, base, metallic)
-        * pow(max(dot(n, ph), 0.0), spec_pow)
-        * (1.0 - roughness) * atten;
-    return (pdiff * lcol + pspec) * pshadow * lit_flag;
+    let radiance = repame_direct_radiance(n, v, ldir, base, metallic, roughness, lcol);
+    return radiance * atten * pshadow * lit_flag;
 }
 
 fn repame_point_accum_legacy(
@@ -887,9 +958,9 @@ fn repame_point_accum_legacy(
     metallic: f32,
     roughness: f32,
     lit_flag: f32,
-    spec_pow: f32,
 ) -> vec3<f32> {
     var point_accum = vec3<f32>(0.0);
+    let caster = u32(camera.cluster_params.w + 0.5);
     let point_count = i32(camera.point_params.x + 0.5);
     for (var pi: i32 = 0; pi < 8; pi = pi + 1) {
         if (pi >= point_count) { break; }
@@ -926,8 +997,7 @@ fn repame_point_accum_legacy(
                 metallic,
                 roughness,
                 lit_flag,
-                spec_pow,
-                true,
+                u32(pi + 1) == caster,
             );
     }
     return point_accum;
@@ -949,7 +1019,6 @@ fn repame_point_accum(
     metallic: f32,
     roughness: f32,
     lit_flag: f32,
-    spec_pow: f32,
 ) -> vec3<f32> {
     if (camera.cluster_params.z > 0.5) {
         let cluster = repame_cluster_at(world_pos);
@@ -973,14 +1042,13 @@ fn repame_point_accum(
                     metallic,
                     roughness,
                     lit_flag,
-                    spec_pow,
                     li + 1u == caster,
                 );
         }
         return point_accum;
     }
     return repame_point_accum_legacy(
-        world_pos, n, v, base, metallic, roughness, lit_flag, spec_pow);
+        world_pos, n, v, base, metallic, roughness, lit_flag);
 }
 "#,
         );
@@ -995,10 +1063,9 @@ fn repame_point_accum(
     metallic: f32,
     roughness: f32,
     lit_flag: f32,
-    spec_pow: f32,
 ) -> vec3<f32> {
     return repame_point_accum_legacy(
-        world_pos, n, v, base, metallic, roughness, lit_flag, spec_pow);
+        world_pos, n, v, base, metallic, roughness, lit_flag);
 }
 "#,
         );
@@ -1057,13 +1124,18 @@ const SCENE_SKIN_BODY_WGSL: &str = r#"if (skin_mix > 0.5) {
 /// form splices out the palette declaration and
 /// [`SCENE_SKIN_BODY_WGSL`], leaving a module that reads no storage buffer
 /// and therefore matches a camera layout without binding 1.
-fn scene_prefix(skinning: GpuSkinning, clusters: bool) -> String {
+fn scene_prefix_base(skinning: GpuSkinning) -> String {
     let mut source = String::from(SHADER_PREFIX);
     if !skinning.is_supported() {
         strip_skin_palette(&mut source);
         let stripped = source.replace(SCENE_SKIN_BODY_WGSL, "");
         source = stripped;
     }
+    source
+}
+
+fn scene_prefix(skinning: GpuSkinning, clusters: bool) -> String {
+    let mut source = scene_prefix_base(skinning);
     source.push_str(&point_light_helper_wgsl(clusters, 3));
     source
 }
@@ -1080,20 +1152,16 @@ fn scene_shader(skinning: GpuSkinning, clusters: bool) -> String {
 
 /// The G-buffer pipeline's module: the shared vertex prefix with the MRT
 /// fragment stage, with the same skinning capability splice as the scene.
-fn gbuffer_shader(skinning: GpuSkinning, clusters: bool) -> String {
-    let mut source = scene_prefix(skinning, clusters);
+fn gbuffer_shader(skinning: GpuSkinning) -> String {
+    let mut source = scene_prefix_base(skinning);
     source.push_str(GBUFFER_FS);
     source
 }
 
 /// G-buffer module for one lowered material program: the shared vertex prefix
 /// with the combinator chain feeding albedo and the MRT fragment stage.
-fn gbuffer_material_shader(
-    skinning: GpuSkinning,
-    clusters: bool,
-    model: &super::material::ShadingModel,
-) -> String {
-    let mut source = scene_prefix(skinning, clusters);
+fn gbuffer_material_shader(skinning: GpuSkinning, model: &super::material::ShadingModel) -> String {
+    let mut source = scene_prefix_base(skinning);
     source.push_str(GBUFFER_STRUCT_WGSL);
     source
         .push_str(&super::shading::gbuffer_fragment(model).expect("registered materials validate"));
@@ -1351,6 +1419,8 @@ struct CameraUniform {
     probe_params: [[f32; 4]; super::reflection::MAX_PROBES],
     /// `(near, far, cluster enabled, cube caster slot + 1)`.
     cluster_params: [f32; 4],
+    /// `(defer tonemap to post, 0, 0, 0)`.
+    render_params: [f32; 4],
 }
 
 /// The scene vertex layout, shared by the default and material pipelines.
@@ -1437,7 +1507,7 @@ const VERTEX_ATTRIBUTES: &[wgpu::VertexAttribute] = &[
     },
 ];
 
-const _: () = assert!(size_of::<CameraUniform>() == 976);
+const _: () = assert!(size_of::<CameraUniform>() == 992);
 
 /// Lowers a material's shading uniform into the GPU block, resolving the
 /// texture page each unit samples.
@@ -1562,6 +1632,8 @@ pub enum TonemapMethod {
     /// Khronos PBR Neutral: shoulder plus a desaturation toward the new peak.
     /// Takes `exposure` as a pre-scale on radiance, not folded into a curve.
     KhronosPbrNeutral,
+    /// ACES fitted curve (Narkowicz) on exposure-scaled radiance.
+    Aces,
 }
 
 impl TonemapMethod {
@@ -1570,6 +1642,7 @@ impl TonemapMethod {
             Self::None => 0.0,
             Self::Reinhard => 1.0,
             Self::KhronosPbrNeutral => 2.0,
+            Self::Aces => 3.0,
         }
     }
 }
@@ -3636,6 +3709,8 @@ pub struct SceneBatch {
     /// Point-light index (into the staged rig order) casting cube
     /// shadows. `None` = no cube pass.
     point_caster: Option<usize>,
+    /// Slot of the cube caster in the legacy 8-light uniform order.
+    legacy_caster_slot: Option<usize>,
     /// Staged point lights in rig order (uniform mirrors this; the cube
     /// pass reads the caster entry for position/range/size).
     staged_points: Vec<super::shadow::PointLight>,
@@ -3671,6 +3746,9 @@ pub struct SceneBatch {
     /// Clip range used for cluster z slices.
     cluster_near: f32,
     cluster_far: f32,
+    /// The frame's post chain owns tonemapping; scene shaders output linear
+    /// radiance for it instead of applying the in-shader curve.
+    tonemap_in_post: bool,
     /// [`SceneBatch::finish`] decided this frame re-tests its rejects in
     /// phase two.
     occlusion_phase_two: bool,
@@ -4010,6 +4088,7 @@ impl SceneBatch {
                 probe_pos: [[0.0; 4]; super::reflection::MAX_PROBES],
                 probe_params: [[0.0; 4]; super::reflection::MAX_PROBES],
                 cluster_params: [super::camera::NEAR, super::camera::FAR, 0.0, 0.0],
+                render_params: [0.0; 4],
             },
             camera_pos: [0.0, 0.0, 0.0],
             view_proj: Mat4::IDENTITY,
@@ -4032,6 +4111,7 @@ impl SceneBatch {
             cluster_requested: false,
             cluster_near: super::camera::NEAR,
             cluster_far: super::camera::FAR,
+            tonemap_in_post: false,
             occlusion_phase_two: false,
             occluded: 0,
             occlusion_candidates: Vec::new(),
@@ -4045,6 +4125,7 @@ impl SceneBatch {
             morph: MorphStore::new(),
             cascade_desc: None,
             point_caster: None,
+            legacy_caster_slot: None,
             staged_points: Vec::new(),
         }
     }
@@ -4156,7 +4237,7 @@ impl SceneBatch {
     /// [`LightRig::clustered`]) the clustered forward path handles up to
     /// [`MAX_CLUSTER_LIGHTS`](crate::MAX_CLUSTER_LIGHTS) lights on supported
     /// devices; past that cap, and on devices without cluster support, the
-    /// brightest state is kept (score = max color channel times clamped
+    /// brightest lights are kept (score = max color channel times clamped
     /// intensity) so NaN colors drop first.
     /// `point_shadows` out of range disables the cube pass with a warning.
     /// Cascade matrices fit here from the camera (pass `cam.eye()`,
@@ -4192,36 +4273,52 @@ impl SceneBatch {
         far: f32,
     ) {
         self.set_light(rig.sun);
-        let mut points: Vec<super::shadow::PointLight> = rig.points.clone();
-        if points.len() > super::cluster::MAX_CLUSTER_LIGHTS {
-            let total = points.len();
-            points.sort_by(|a, b| {
-                b.score()
-                    .partial_cmp(&a.score())
+        let total_submitted = rig.points.len();
+        let caster_orig = rig.point_shadows.filter(|&i| {
+            rig.points.get(i).is_some_and(|p| {
+                glam::Vec3::from(p.position).is_finite()
+                    && p.intensity.is_finite()
+                    && p.intensity > 0.0
+            })
+        });
+        let mut indexed: Vec<(usize, super::shadow::PointLight)> =
+            rig.points.iter().cloned().enumerate().collect();
+        if indexed.len() > super::cluster::MAX_CLUSTER_LIGHTS {
+            indexed.sort_by(|a, b| {
+                b.1.score()
+                    .partial_cmp(&a.1.score())
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
-            points.truncate(super::cluster::MAX_CLUSTER_LIGHTS);
+            indexed.truncate(super::cluster::MAX_CLUSTER_LIGHTS);
             log::warn!(
-                "scene_batch[{}]: keeping brightest {} of {total} point lights",
+                "scene_batch[{}]: keeping brightest {} of {total_submitted} point lights",
                 self.id,
                 super::cluster::MAX_CLUSTER_LIGHTS
             );
         }
-        let total_points = points.len();
-        let mut legacy_points = points.clone();
-        if legacy_points.len() > crate::MAX_POINTS {
-            legacy_points.sort_by(|a, b| {
-                b.score()
-                    .partial_cmp(&a.score())
+        let total_points = indexed.len();
+        let caster_slot = caster_orig.and_then(|orig| indexed.iter().position(|(i, _)| *i == orig));
+        let legacy_slots: Vec<usize> = if indexed.len() > crate::MAX_POINTS {
+            let mut slots: Vec<usize> = (0..indexed.len()).collect();
+            slots.sort_by(|&a, &b| {
+                indexed[b]
+                    .1
+                    .score()
+                    .partial_cmp(&indexed[a].1.score())
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
-            legacy_points.truncate(crate::MAX_POINTS);
-        }
-        let (near, far) = super::cluster::clamp_planes(near, far);
-        self.cluster_near = near;
-        self.cluster_far = far;
-        self.camera.cluster_params[0] = near;
-        self.camera.cluster_params[1] = far;
+            slots.truncate(crate::MAX_POINTS);
+            slots
+        } else {
+            (0..indexed.len()).collect()
+        };
+        let legacy_caster =
+            caster_slot.and_then(|slot| legacy_slots.iter().position(|&i| i == slot));
+        let (cluster_near, cluster_far) = super::cluster::clamp_planes(near, far);
+        self.cluster_near = cluster_near;
+        self.cluster_far = cluster_far;
+        self.camera.cluster_params[0] = cluster_near;
+        self.camera.cluster_params[1] = cluster_far;
         self.cluster_requested = rig.clustered || total_points > crate::MAX_POINTS;
         let eye = glam::Vec3::from(cam_eye);
         let mut set = |slot: usize, pos: [f32; 4], col: [f32; 4]| match slot {
@@ -4259,8 +4356,8 @@ impl SceneBatch {
             }
         };
         for slot in 0..crate::MAX_POINTS {
-            match legacy_points.get(slot) {
-                Some(p) => {
+            match legacy_slots.get(slot).and_then(|&i| indexed.get(i)) {
+                Some((_, p)) => {
                     let inten = if p.intensity.is_finite() {
                         p.intensity.max(0.0)
                     } else {
@@ -4280,13 +4377,7 @@ impl SceneBatch {
                 None => set(slot, [0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 0.0]),
             }
         }
-        let caster_ok = rig.point_shadows.is_some_and(|i| {
-            points.get(i).is_some_and(|p| {
-                glam::Vec3::from(p.position).is_finite()
-                    && p.intensity.is_finite()
-                    && p.intensity > 0.0
-            })
-        });
+        let caster_ok = caster_slot.is_some();
         if rig.point_shadows.is_some() && !caster_ok {
             log::warn!(
                 "scene_batch[{}]: point_shadows {:?} invalid, cube pass off",
@@ -4304,9 +4395,10 @@ impl SceneBatch {
         } else {
             1.0
         };
-        self.camera.point_params = [points.len() as f32, caster_ok as u8 as f32, bias, strength];
-        self.point_caster = if caster_ok { rig.point_shadows } else { None };
-        self.staged_points = points;
+        self.camera.point_params = [total_points as f32, caster_ok as u8 as f32, bias, strength];
+        self.point_caster = if caster_ok { caster_slot } else { None };
+        self.legacy_caster_slot = if caster_ok { legacy_caster } else { None };
+        self.staged_points = indexed.into_iter().map(|(_, p)| p).collect();
         match rig.cascades {
             Some(desc) => {
                 let count = desc.clamped_count();
@@ -4777,7 +4869,7 @@ impl SceneBatch {
             let gbuffer_module = shader_compat::module(
                 device,
                 "repame_view3d_gbuffer_material",
-                gbuffer_material_shader(res.skin, clusters, &entry.model),
+                gbuffer_material_shader(res.skin, &entry.model),
             );
             let gbuffer_targets: [Option<wgpu::ColorTargetState>; 4] = std::array::from_fn(|_| {
                 Some(wgpu::ColorTargetState {
@@ -5633,6 +5725,13 @@ impl SceneBatch {
     /// [`MAX_POINTS`](crate::MAX_POINTS) fall back to the brightest eight.
     pub fn set_clusters(&mut self, mode: super::cluster::GpuClusters) {
         self.gpu_clusters = mode;
+    }
+
+    /// Declares that the frame's post chain owns tonemapping. Scene shaders
+    /// then write linear radiance (bloom and fog operate on HDR values) and
+    /// the chain's tonemap stage applies exposure and the tone curve.
+    pub fn set_tonemap_in_post(&mut self, defer: bool) {
+        self.tonemap_in_post = defer;
     }
 
     /// Stages the frame's occlusion test: [`finish`](SceneBatch::finish)
@@ -7443,7 +7542,9 @@ impl SceneBatch {
         let skin_supported = self.skinning.is_supported();
         let occlusion_supported = self.gpu_occlusion.is_supported();
         let cluster_supported = self.gpu_clusters.is_supported()
-            && device.limits().max_storage_buffers_per_shader_stage >= 3;
+            && device.limits().max_storage_buffers_per_shader_stage >= 3
+            && device.limits().max_compute_workgroups_per_dimension > 0
+            && device.limits().max_compute_invocations_per_workgroup >= super::cluster::WORKGROUP;
         let key = (
             screen.target_format,
             screen.sample_count,
@@ -8037,7 +8138,7 @@ impl SceneBatch {
         let gbuffer_shader = shader_compat::module(
             device,
             "repame_view3d_gbuffer",
-            gbuffer_shader(self.skinning, cluster_supported).to_string(),
+            gbuffer_shader(self.skinning).to_string(),
         );
         let gbuffer_targets: [Option<wgpu::ColorTargetState>; 4] = std::array::from_fn(|_| {
             Some(wgpu::ColorTargetState {
@@ -8521,6 +8622,7 @@ impl SceneBatch {
         res.verts = res.geometry.buffer().clone();
         res.indices = res.index_arena.buffer().clone();
         let mut camera = self.camera;
+        camera.render_params[0] = self.tonemap_in_post as u8 as f32;
         let cluster_active = if self.cluster_requested && !self.staged_points.is_empty() {
             if let Some(gpu) = res.clusters.as_ref() {
                 let lights = super::cluster::pack_lights(&self.staged_points);
@@ -8540,7 +8642,14 @@ impl SceneBatch {
             false
         };
         if !cluster_active {
-            camera.cluster_params = [self.cluster_near, self.cluster_far, 0.0, 0.0];
+            camera.cluster_params = [
+                self.cluster_near,
+                self.cluster_far,
+                0.0,
+                self.legacy_caster_slot
+                    .map(|i| i as f32 + 1.0)
+                    .unwrap_or(0.0),
+            ];
         }
         queue.write_buffer(&res.camera, 0, bytemuck::cast_slice(&[camera]));
         // The shaders' per-page resident levels: one write covers every
@@ -9599,6 +9708,8 @@ pub fn prepare_scene_with_id(
                 camera.shadow_params[1] = 0.0;
                 camera.cascade_params[1] = 0.0;
                 camera.point_params[1] = 0.0;
+                // Probe faces shade with the legacy eight-light loop: the
+                // cluster lists are scattered for the main camera only.
                 camera.cluster_params[2] = 0.0;
                 camera.cluster_params[3] = 0.0;
                 camera.probe_params = [[0.0; 4]; super::reflection::MAX_PROBES];
@@ -10716,11 +10827,11 @@ mod tests {
             );
             parses(
                 "gbuffer_shader(supported)",
-                &gbuffer_shader(GpuSkinning::Supported, clusters),
+                &gbuffer_shader(GpuSkinning::Supported),
             );
             parses(
                 "gbuffer_shader(unsupported)",
-                &gbuffer_shader(GpuSkinning::Unsupported, clusters),
+                &gbuffer_shader(GpuSkinning::Unsupported),
             );
             parses("deferred_shader", &deferred_shader(clusters));
             let model =
@@ -10883,6 +10994,74 @@ mod tests {
         );
     }
 
+    /// The frame light and material shaders share one GGX direct-light path:
+    /// metallic-roughness materials get a GGX lobe, metals lose diffuse, and
+    /// tonemapping can be deferred to the post chain when the target is HDR.
+    #[test]
+    fn shaders_use_ggx_and_honor_deferred_tonemap() {
+        for clusters in [false, true] {
+            let scene = scene_shader(GpuSkinning::Supported, clusters);
+            assert!(scene.contains("fn repame_direct_radiance("));
+            assert!(scene.contains("repame_ggx_distribution("));
+            assert!(scene.contains("repame_schlick_fresnel("));
+            assert!(scene.contains("camera.render_params.x < 0.5"));
+            validates("scene_shader(ggx)", &scene);
+            validates("deferred_shader(ggx)", &deferred_shader(clusters));
+            let material =
+                crate::shading::material_fragment(&crate::material::ShadingModel::default())
+                    .expect("default model validates");
+            validates(
+                "material_fragment(ggx)",
+                &(scene_prefix(GpuSkinning::Supported, clusters) + &material),
+            );
+        }
+    }
+
+    #[test]
+    fn point_caster_maps_into_the_legacy_slot_order() {
+        use super::super::shadow::PointLight;
+        let cam = crate::camera::OrbitCamera::default();
+        let points: Vec<PointLight> = (0..10)
+            .map(|i| PointLight {
+                position: [i as f32, 5.0, 0.0],
+                intensity: 10.0 + i as f32,
+                ..PointLight::default()
+            })
+            .collect();
+        let rig = LightRig {
+            points,
+            point_shadows: Some(2),
+            ..LightRig::default()
+        };
+        let mut batch = SceneBatch::with_id("test.caster_slots");
+        batch.set_rig(
+            &rig,
+            cam.eye().into(),
+            cam.view_matrix(),
+            cam.view_proj(1.0).inverse(),
+        );
+        assert_eq!(batch.point_caster, Some(2));
+        assert_eq!(batch.legacy_caster_slot, Some(6));
+        assert_eq!(batch.point_count(), 10);
+
+        let rig = LightRig {
+            point_shadows: Some(0),
+            ..rig
+        };
+        let mut batch = SceneBatch::with_id("test.caster_slots");
+        batch.set_rig(
+            &rig,
+            cam.eye().into(),
+            cam.view_matrix(),
+            cam.view_proj(1.0).inverse(),
+        );
+        assert_eq!(batch.point_caster, Some(0));
+        assert_eq!(
+            batch.legacy_caster_slot, None,
+            "the dimmest light misses the legacy eight, so no legacy cube sample"
+        );
+    }
+
     #[test]
     fn tonemap_method_reaches_the_uniform() {
         let mut batch = SceneBatch::with_id("test.tonemap");
@@ -10891,6 +11070,7 @@ mod tests {
             TonemapMethod::None,
             TonemapMethod::Reinhard,
             TonemapMethod::KhronosPbrNeutral,
+            TonemapMethod::Aces,
         ] {
             batch.set_light(SceneLight {
                 tonemap: method,

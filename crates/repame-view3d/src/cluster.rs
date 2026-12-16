@@ -65,16 +65,17 @@ pub(crate) fn warn_unavailable(source: &str) {
 
 pub(crate) fn clamp_planes(near: f32, far: f32) -> (f32, f32) {
     let near = if near.is_finite() && near > 0.0 {
-        near.max(1e-6)
+        near.clamp(1e-6, 1e6)
     } else {
         crate::NEAR
     };
+    let fallback = near + (near * 0.001).max(1e-3);
     let far = if far.is_finite() && far > near {
         far
     } else {
-        near.max(crate::FAR)
+        fallback
     };
-    (near, far.max(near * 1.001))
+    (near, far.max(fallback))
 }
 
 /// Z slice containing `depth` for the exponential split.
@@ -275,6 +276,7 @@ struct Camera {{
     probe_pos: array<vec4<f32>, 4>,
     probe_params: array<vec4<f32>, 4>,
     cluster_params: vec4<f32>,
+    render_params: vec4<f32>,
 }};
 
 struct ClusterLight {{
@@ -347,6 +349,7 @@ fn scatter(@builtin(global_invocation_id) gid: vec3<u32>) {{
     if (depth - radius > 0.0) {{
         var ndc_min = vec2<f32>(1e30, 1e30);
         var ndc_max = vec2<f32>(-1e30, -1e30);
+        var behind = false;
         for (var i: u32 = 0u; i < 8u; i = i + 1u) {{
             let corner = center + radius * vec3<f32>(
                 select(-1.0, 1.0, (i & 1u) != 0u),
@@ -354,15 +357,21 @@ fn scatter(@builtin(global_invocation_id) gid: vec3<u32>) {{
                 select(-1.0, 1.0, (i & 4u) != 0u),
             );
             let clip = camera.view_proj * vec4<f32>(corner, 1.0);
+            if (clip.w <= 1e-6) {{
+                behind = true;
+                break;
+            }}
             let ndc = clip.xy / clip.w;
             ndc_min = min(ndc_min, ndc);
             ndc_max = max(ndc_max, ndc);
         }}
-        if (any(ndc_max < vec2<f32>(-1.0, -1.0)) || any(ndc_min > vec2<f32>(1.0, 1.0))) {{
-            return;
+        if (!behind) {{
+            if (any(ndc_max < vec2<f32>(-1.0, -1.0)) || any(ndc_min > vec2<f32>(1.0, 1.0))) {{
+                return;
+            }}
+            xy_min = grid_xy_from_ndc(ndc_min);
+            xy_max = grid_xy_from_ndc(ndc_max);
         }}
-        xy_min = grid_xy_from_ndc(ndc_min);
-        xy_max = grid_xy_from_ndc(ndc_max);
     }}
     for (var z: u32 = z_min; z <= z_max; z = z + 1u) {{
         for (var y: u32 = xy_min.y; y <= xy_max.y; y = y + 1u) {{

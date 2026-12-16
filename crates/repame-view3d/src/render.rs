@@ -32,7 +32,8 @@ struct Material {
     kcolors: array<vec4<f32>, 4>,
     fog: vec4<f32>,
     fog_range: vec2<f32>,
-    _pad: vec2<f32>,
+    fog_curve: f32,
+    _pad: f32,
     pages: array<vec4<f32>, 2>,
     tev_regs: array<vec4<f32>, 4>,
 };
@@ -1368,7 +1369,8 @@ pub fn material_uniform_for(
         kcolors: uniform.kcolors,
         fog: uniform.fog,
         fog_range: [uniform.fog_range[0], uniform.fog_range[1]],
-        _pad: [0.0; 2],
+        fog_curve: super::material::FogCurve::Linear.code() as f32,
+        _pad: 0.0,
         pages: slots,
         tev_regs: uniform.tev_regs,
     }
@@ -1379,7 +1381,9 @@ fn material_slot_uniform(entry: &MaterialEntry) -> MaterialUniform {
     for stage in &entry.model.stages {
         pages[usize::from(stage.tex_unit)] = stage.page;
     }
-    material_uniform_for(&entry.uniform, &pages)
+    let mut uniform = material_uniform_for(&entry.uniform, &pages);
+    uniform.fog_curve = entry.model.material_fog.curve.code() as f32;
+    uniform
 }
 
 /// Frame light rig: one directional sun plus point lights. The directional
@@ -1544,7 +1548,8 @@ pub struct MaterialUniform {
     pub kcolors: [[f32; 4]; 4],
     pub fog: [f32; 4],
     pub fog_range: [f32; 2],
-    pub _pad: [f32; 2],
+    pub fog_curve: f32,
+    pub _pad: f32,
     /// Texture page per unit, carried as vec4 pairs because uniform arrays
     /// need a 16-byte stride: unit `u` reads `pages[u / 4][u % 4]`.
     pub pages: [[f32; 4]; 2],
@@ -11160,6 +11165,18 @@ mod tests {
         assert_eq!(mirrored_cull(CullMode::Back), CullMode::Front);
         assert_eq!(mirrored_cull(CullMode::Front), CullMode::Back);
         assert_eq!(mirrored_cull(CullMode::None), CullMode::None);
+    }
+
+    #[test]
+    fn material_fog_curve_reaches_uniform() {
+        use super::super::material::{FogCurve, ShadingModel};
+        let mut batch = SceneBatch::with_id("test.material.fog");
+        let mut model = ShadingModel::default();
+        model.material_fog.enabled = true;
+        model.material_fog.curve = FogCurve::Exp2;
+        batch.register_material(&model);
+        let uniform = material_slot_uniform(&batch.materials()[0]);
+        assert_eq!(uniform.fog_curve, FogCurve::Exp2.code() as f32);
     }
 
     #[test]

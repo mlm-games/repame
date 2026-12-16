@@ -220,7 +220,16 @@ pub fn material_fragment(model: &ShadingModel) -> Result<String, ShadingError> {
     }
     body.push_str("    if (camera.render_params.y < 0.5) {\n");
     body.push_str("        let view = in.view_depth;\n");
-    body.push_str("        let fog_t = clamp((view - material.fog_range.x) / max(material.fog_range.y - material.fog_range.x, 1e-6), 0.0, 1.0) * material.fog.a;\n");
+    body.push_str("        let range = clamp((view - material.fog_range.x) / max(material.fog_range.y - material.fog_range.x, 1e-6), 0.0, 1.0);\n");
+    body.push_str("        let curve = u32(material.fog_curve + 0.5);\n");
+    body.push_str("        var fog_t = range;\n");
+    body.push_str("        if (curve == 4u) { fog_t = 1.0 - exp2(-8.0 * range); }\n");
+    body.push_str("        else if (curve == 5u) { fog_t = 1.0 - exp2(-8.0 * range * range); }\n");
+    body.push_str("        else if (curve == 6u) { fog_t = exp2(-8.0 * (1.0 - range)); }\n");
+    body.push_str(
+        "        else if (curve == 7u) { fog_t = exp2(-8.0 * (1.0 - range) * (1.0 - range)); }\n",
+    );
+    body.push_str("        fog_t = fog_t * material.fog.a;\n");
     body.push_str(
         "        outColor = mix(outColor, vec4<f32>(material.fog.rgb, outColor.a), fog_t);\n",
     );
@@ -319,5 +328,7 @@ mod tests {
             material_fragment(&ShadingModel::default()).expect("default model validates");
         assert!(fragment.contains("+ in.emissive"), "{fragment}");
         assert!(fragment.contains("camera.fog.yzw"), "{fragment}");
+        assert!(fragment.contains("material.fog_curve"), "{fragment}");
+        assert!(fragment.contains("curve == 7u"), "{fragment}");
     }
 }

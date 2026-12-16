@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/repame-*"]
 
 [workspace.package]
-version = "0.3.50"
+version = "0.3.51"
 edition = "2024"
 license = "MPL-2.0"
 repository = "https://github.com/mlm-games/repame"
@@ -69,20 +69,20 @@ renamite-animation = { version = "0.3" }
 kurbo = "0.13"
 flate2 = "1"
 
-repame-sim = { path = "crates/repame-sim", version = "0.3.50" }
-repame-view2d = { path = "crates/repame-view2d", version = "0.3.50" }
-repame-view3d = { path = "crates/repame-view3d", version = "0.3.50" }
-repame-atlas = { path = "crates/repame-atlas", version = "0.3.50" }
-repame-anim = { path = "crates/repame-anim", version = "0.3.50" }
-repame-audio = { path = "crates/repame-audio", version = "0.3.50" }
-repame-shell = { path = "crates/repame-shell", version = "0.3.50" }
-repame-fx = { path = "crates/repame-fx", version = "0.3.50" }
-repame-input = { path = "crates/repame-input", version = "0.3.50" }
-repame-physics = { path = "crates/repame-physics", version = "0.3.50" }
-repame-rapier2d = { path = "crates/repame-rapier2d", version = "0.3.50" }
-repame-rapier3d = { path = "crates/repame-rapier3d", version = "0.3.50" }
-repame-content = { path = "crates/repame-content", version = "0.3.50" }
-repame-save = { path = "crates/repame-save", version = "0.3.50" }
+repame-sim = { path = "crates/repame-sim", version = "0.3.51" }
+repame-view2d = { path = "crates/repame-view2d", version = "0.3.51" }
+repame-view3d = { path = "crates/repame-view3d", version = "0.3.51" }
+repame-atlas = { path = "crates/repame-atlas", version = "0.3.51" }
+repame-anim = { path = "crates/repame-anim", version = "0.3.51" }
+repame-audio = { path = "crates/repame-audio", version = "0.3.51" }
+repame-shell = { path = "crates/repame-shell", version = "0.3.51" }
+repame-fx = { path = "crates/repame-fx", version = "0.3.51" }
+repame-input = { path = "crates/repame-input", version = "0.3.51" }
+repame-physics = { path = "crates/repame-physics", version = "0.3.51" }
+repame-rapier2d = { path = "crates/repame-rapier2d", version = "0.3.51" }
+repame-rapier3d = { path = "crates/repame-rapier3d", version = "0.3.51" }
+repame-content = { path = "crates/repame-content", version = "0.3.51" }
+repame-save = { path = "crates/repame-save", version = "0.3.51" }
 
 
 [patch.crates-io]

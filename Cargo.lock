@@ -4256,7 +4256,9 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "renamite-animation"
-version = "0.3.22"
+version = "0.3.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cadd373077612bde1ba9acd86a88d3ecea7e091c10cda72461f8a693051273a7"
 dependencies = [
  "glam 0.34.3",
  "renamite-geometry",
@@ -4265,7 +4267,9 @@ dependencies = [
 
 [[package]]
 name = "renamite-behavior-common"
-version = "0.3.22"
+version = "0.3.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da897a8575580e7ab49ae3a857b72dc546fdf52222ced15eb982d87eb190d164"
 dependencies = [
  "glam 0.34.3",
  "kurbo",
@@ -4281,7 +4285,9 @@ dependencies = [
 
 [[package]]
 name = "renamite-geometry"
-version = "0.3.22"
+version = "0.3.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3f424bcd1fbf303ea4a61977c51edd154f3e94c7e612633a7c87bf1c13c6e0f"
 dependencies = [
  "glam 0.34.3",
  "kurbo",
@@ -4292,7 +4298,9 @@ dependencies = [
 
 [[package]]
 name = "renamite-history"
-version = "0.3.22"
+version = "0.3.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7434652b234adee832dfcdc1f675e1b5084bfb164176675e7b70ae5e8d609c66"
 dependencies = [
  "glam 0.34.3",
  "renamite-animation",
@@ -4307,7 +4315,9 @@ dependencies = [
 
 [[package]]
 name = "renamite-io-ren"
-version = "0.3.22"
+version = "0.3.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c82dadad1445693bcdbb9e31c2349f17cf2fd9c0f37c980e8c1acba56a721e0"
 dependencies = [
  "glam 0.34.3",
  "postcard",
@@ -4323,7 +4333,9 @@ dependencies = [
 
 [[package]]
 name = "renamite-machine"
-version = "0.3.22"
+version = "0.3.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98de42d0169fa8e16af936b9f6f272922f0902b0f68b537c9719594667bc5fd0"
 dependencies = [
  "glam 0.34.3",
  "renamite-animation",
@@ -4336,7 +4348,9 @@ dependencies = [
 
 [[package]]
 name = "renamite-model"
-version = "0.3.22"
+version = "0.3.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a70d1570832ecd537e12a4e7f8c3480eb72253dc959a6e07b6ffee2fc1047236"
 dependencies = [
  "glam 0.34.3",
  "kurbo",
@@ -4351,7 +4365,9 @@ dependencies = [
 
 [[package]]
 name = "renamite-player"
-version = "0.3.22"
+version = "0.3.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c77982946ae09c6a561ea9428e172a07188f4d1a5c5c8e02e042b15d8708790"
 dependencies = [
  "glam 0.34.3",
  "kurbo",
@@ -4365,7 +4381,9 @@ dependencies = [
 
 [[package]]
 name = "renamite-player-ui"
-version = "0.3.22"
+version = "0.3.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "897fba3d21705e1e199f7e820d3f15ec721f5908ec08edb5abfe19eaf68e74f7"
 dependencies = [
  "glam 0.34.3",
  "renamite-behavior-common",
@@ -4378,7 +4396,9 @@ dependencies = [
 
 [[package]]
 name = "renamite-render-bridge"
-version = "0.3.22"
+version = "0.3.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2748ee4543c600c1cbbf93051c5deb2268b84ec2dcbb77c00ea7956659c1718"
 dependencies = [
  "glam 0.34.3",
  "kurbo",
@@ -4395,7 +4415,9 @@ dependencies = [
 
 [[package]]
 name = "renamite-text"
-version = "0.3.22"
+version = "0.3.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6cb2f35cbc19836ffda0c70bebd160945b85d3249202be9d4a5b2fbca4e77f9"
 dependencies = [
  "kurbo",
  "repose-text",
@@ -4411,7 +4433,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "repame-anim"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "bevy_ecs",
  "repame-atlas",
@@ -4422,11 +4444,11 @@ dependencies = [
 
 [[package]]
 name = "repame-atlas"
-version = "0.3.50"
+version = "0.3.51"
 
 [[package]]
 name = "repame-audio"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "anyhow",
  "cpal",
@@ -4441,7 +4463,7 @@ dependencies = [
 
 [[package]]
 name = "repame-content"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "bevy_ecs",
  "flate2",
@@ -4456,7 +4478,7 @@ dependencies = [
 
 [[package]]
 name = "repame-fx"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "bevy_ecs",
  "getrandom 0.4.4",
@@ -4473,7 +4495,7 @@ dependencies = [
 
 [[package]]
 name = "repame-ik"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "glam 0.34.3",
  "repame-view3d",
@@ -4481,7 +4503,7 @@ dependencies = [
 
 [[package]]
 name = "repame-input"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "bevy_ecs",
  "glam 0.34.3",
@@ -4492,7 +4514,7 @@ dependencies = [
 
 [[package]]
 name = "repame-l10n"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "ron",
  "serde",
@@ -4500,7 +4522,7 @@ dependencies = [
 
 [[package]]
 name = "repame-nav"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "glam 0.34.3",
  "repame-physics",
@@ -4508,7 +4530,7 @@ dependencies = [
 
 [[package]]
 name = "repame-net"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "bevy_ecs",
  "repame-sim",
@@ -4516,7 +4538,7 @@ dependencies = [
 
 [[package]]
 name = "repame-physics"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "bevy_ecs",
  "glam 0.34.3",
@@ -4526,7 +4548,7 @@ dependencies = [
 
 [[package]]
 name = "repame-rapier2d"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "bevy_ecs",
  "glam 0.34.3",
@@ -4537,7 +4559,7 @@ dependencies = [
 
 [[package]]
 name = "repame-rapier3d"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "bevy_ecs",
  "glam 0.34.3",
@@ -4548,7 +4570,7 @@ dependencies = [
 
 [[package]]
 name = "repame-reflect"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "bevy_ecs",
  "log",
@@ -4559,7 +4581,7 @@ dependencies = [
 
 [[package]]
 name = "repame-save"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "game-utils",
  "repame-input",
@@ -4571,7 +4593,7 @@ dependencies = [
 
 [[package]]
 name = "repame-shell"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "anyhow",
  "cpal",
@@ -4600,7 +4622,7 @@ dependencies = [
 
 [[package]]
 name = "repame-sim"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "bevy_ecs",
  "glam 0.34.3",
@@ -4611,7 +4633,7 @@ dependencies = [
 
 [[package]]
 name = "repame-ui"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "glam 0.34.3",
  "repame-input",
@@ -4622,7 +4644,7 @@ dependencies = [
 
 [[package]]
 name = "repame-view2d"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4646,7 +4668,7 @@ dependencies = [
 
 [[package]]
 name = "repame-view3d"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "bytemuck",
  "glam 0.34.3",
@@ -4665,7 +4687,7 @@ dependencies = [
 
 [[package]]
 name = "repame-xr"
-version = "0.3.50"
+version = "0.3.51"
 dependencies = [
  "glam 0.34.3",
  "js-sys",
@@ -4678,6 +4700,8 @@ dependencies = [
 [[package]]
 name = "repose-app"
 version = "0.39.60"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4f1676942aa76e87d4dcec5a59932775924a5553dffe9ced6952da198d74535"
 dependencies = [
  "log",
  "repose-core",
@@ -4689,6 +4713,8 @@ dependencies = [
 [[package]]
 name = "repose-canvas"
 version = "0.39.60"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e4afc691f2380db37e3925e02808dc0702ebb7a675d31f863ce2752b856c377"
 dependencies = [
  "lyon_path",
  "lyon_tessellation",
@@ -4699,6 +4725,8 @@ dependencies = [
 [[package]]
 name = "repose-core"
 version = "0.39.60"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "152b63e10a91f87b555036d2e801463d9e3821b8d67680b355735abb55d45398"
 dependencies = [
  "accesskit",
  "log",
@@ -4713,6 +4741,8 @@ dependencies = [
 [[package]]
 name = "repose-devtools"
 version = "0.39.60"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46789bf6a3f414e344784b22cb8afd4ece9f548504f301103b3ca85b8c977b74"
 dependencies = [
  "repose-core",
  "web-time",
@@ -4722,6 +4752,8 @@ dependencies = [
 [[package]]
 name = "repose-macros"
 version = "0.39.60"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3e2955b14659c6ebddfcd5710d0a5f817fa6a25efbecf6abbced74758ba9839"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4731,6 +4763,8 @@ dependencies = [
 [[package]]
 name = "repose-navigation"
 version = "0.39.60"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67d79c2cbd14280cdf26ece667cd92c99afeb2c8ee3f9d68bca898e1839cdef8"
 dependencies = [
  "log",
  "repose-core",
@@ -4742,6 +4776,8 @@ dependencies = [
 [[package]]
 name = "repose-platform"
 version = "0.39.60"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ad420fd8c1a9b5356cf379cc590d46da7b85994c3b4d1101e18d9553a1781ab"
 dependencies = [
  "accesskit",
  "accesskit_android",
@@ -4780,6 +4816,8 @@ dependencies = [
 [[package]]
 name = "repose-render-wgpu"
 version = "0.39.60"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "28d5d432449aafbb18452e4c1ea3d40a7b9a0a8356fb20f465c126fb10f2912d"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4800,6 +4838,8 @@ dependencies = [
 [[package]]
 name = "repose-text"
 version = "0.39.60"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7bdc64bc4ba3bd5f1ed81b6ac1835649dcf974fbc750987a9ae391549e1d45c4"
 dependencies = [
  "font-awl",
  "js-sys",
@@ -4819,6 +4859,8 @@ dependencies = [
 [[package]]
 name = "repose-tree"
 version = "0.39.60"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5fe09e8d0ad13a4f1dc7f4a528c268b24a2c60bf4e15a00538866c5faec0e01"
 dependencies = [
  "log",
  "rapidhash",
@@ -4832,6 +4874,8 @@ dependencies = [
 [[package]]
 name = "repose-ui"
 version = "0.39.60"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9f8cc625b5a9f57b1eff97f45c11d483f44fae03ff7bc8ab274399acffd88e4"
 dependencies = [
  "log",
  "repose-core",

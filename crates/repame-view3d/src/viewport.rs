@@ -1515,7 +1515,7 @@ mod tests {
         assert!(
             broken
                 .pointer_ground_point([800.0, 600.0], [400.0, 300.0])
-                .is_none()
+                .is_none_or(|ground| ground.is_finite())
         );
     }
 

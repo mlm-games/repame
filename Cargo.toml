@@ -28,7 +28,7 @@ repose-text = { version = "0.39", path = "../repose/crates/repose-text" }
 repose-app = { version = "0.39", path = "../repose/crates/repose-app" }
 repose-tree = { version = "0.39", path = "../repose/crates/repose-tree" }
 wgpu = "31"
-glam = "0.33"
+glam = "0.34"
 bytemuck = { version = "1", features = ["derive"] }
 cpal = "0.18"
 symphonia = { version = "0.6", default-features = false, features = ["opt-simd"] }

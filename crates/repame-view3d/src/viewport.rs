@@ -69,6 +69,9 @@ pub struct Frame3d {
     /// default [`NEAR`](crate::NEAR)/[`FAR`](crate::FAR). Raise `far` for scenes whose
     /// geometry extends past the default 2000-unit horizon.
     pub clip: Option<[f32; 2]>,
+    /// Optional world-to-view matrix. When set, the renderer derives the
+    /// camera position and forward from its inverse so fog, point-light
+    /// clusters, shadow cascades and deferred reconstruction match the view.
     pub view_matrix: Option<Mat4>,
     /// World-space mesh groups. Depth-tested groups occlude; groups with
     /// `depth_test = false` always draw (ground decals, editor gizmos).
@@ -310,6 +313,18 @@ impl Frame3d {
 
     fn view_matrix(&self) -> Mat4 {
         self.view_matrix.unwrap_or_else(|| self.cam.view_matrix())
+    }
+
+    fn camera_pose(&self) -> (Vec3, Vec3) {
+        if let Some(view) = self.view_matrix {
+            let inv = view.inverse();
+            let pos = inv.w_axis.truncate();
+            let forward = -inv.z_axis.truncate();
+            if pos.is_finite() && forward.is_finite() && forward.length_squared() > 1e-12 {
+                return (pos, forward.normalize());
+            }
+        }
+        (self.cam.eye(), self.cam.forward())
     }
 
     /// Push one mesh group into the snapshot.
@@ -1060,11 +1075,12 @@ impl WgpuCallback for GpuViewport3d {
         }
         let desc = self.effective_desc();
         let view_proj = self.input.view_proj(aspect);
-        let eye = self.input.cam.eye();
+        let view = self.input.view_matrix();
+        let (eye, forward) = self.input.camera_pose();
         let mut batch = SceneBatch::with_desc(self.batch_id.clone(), desc);
         batch.set_camera(view_proj);
         batch.set_camera_pos(eye.into());
-        batch.set_camera_forward(self.input.cam.forward().into());
+        batch.set_camera_forward(forward.into());
         let mut effective_light = self.input.light;
         if let Some(attributes) = &self.input.attributes {
             attributes.apply_to(&mut effective_light);
@@ -1077,14 +1093,7 @@ impl WgpuCallback for GpuViewport3d {
                 }
                 effective_light = rig.sun;
                 let [near, far] = self.input.clip.unwrap_or([crate::NEAR, crate::FAR]);
-                batch.set_rig_clipped(
-                    &rig,
-                    eye.into(),
-                    self.input.view_matrix(),
-                    view_proj.inverse(),
-                    near,
-                    far,
-                );
+                batch.set_rig_clipped(&rig, eye.into(), view, view_proj.inverse(), near, far);
             }
             None => {
                 batch.set_light(effective_light);
@@ -1280,7 +1289,7 @@ impl WgpuCallback for GpuViewport3d {
                     encoder,
                     view_proj,
                     eye.into(),
-                    self.input.cam.forward().into(),
+                    forward.into(),
                     desc.clamped_tile(),
                     desc.clamped_bias(),
                 );
@@ -1379,6 +1388,31 @@ mod tests {
             same.view_proj(16.0 / 9.0),
             "the camera's own view matrix must reproduce the default"
         );
+    }
+
+    #[test]
+    fn view_matrix_override_drives_render_camera_pose() {
+        let view = glam::camera::rh::view::look_at_mat4(
+            glam::Vec3::new(10.0, 5.0, 0.0),
+            glam::Vec3::new(10.0, 0.0, -5.0),
+            glam::Vec3::Y,
+        );
+        let frame = Frame3d {
+            cam: orbit(),
+            view_matrix: Some(view),
+            ..Frame3d::default()
+        };
+        let (eye, forward) = frame.camera_pose();
+        assert!((eye - glam::Vec3::new(10.0, 5.0, 0.0)).length() < 1e-4);
+        let expected = glam::Vec3::new(0.0, -5.0, -5.0).normalize();
+        assert!((forward - expected).length() < 1e-4);
+
+        let base = Frame3d {
+            cam: orbit(),
+            ..Frame3d::default()
+        };
+        assert!((base.camera_pose().0 - base.cam.eye()).length() < 1e-4);
+        assert!((base.camera_pose().1 - base.cam.forward()).length() < 1e-4);
     }
 
     /// Pickable slab under the camera (top face at y = 2, wide enough that

@@ -3339,6 +3339,9 @@ struct ProbeState {
     /// One capture camera per cube face (buffers written before submission
     /// apply at its start, so faces must not share one).
     cam_binds: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    /// Per-face compute bindings for scattering point lights with the face
+    /// camera when the frame uses clustered lighting.
+    cluster_binds: Vec<Option<wgpu::BindGroup>>,
     /// Captures this frame (interval elapsed or a setting changed).
     capture: bool,
 }
@@ -5299,6 +5302,10 @@ impl SceneBatch {
         let skin = res.skin_buffer.clone();
         let morph = res.morph_buffer.clone();
         let cluster_buffers = res.clusters.as_ref().map(|c| c.buffers.clone());
+        let cluster_compute = res
+            .clusters
+            .as_ref()
+            .map(|c| (c.layout.clone(), c.buffers.clone()));
         let probes = self.probes.clone();
         let gpu = res.probes.as_mut().expect("probe state just built");
         gpu.frames = gpu.frames.wrapping_add(1);
@@ -5341,26 +5348,36 @@ impl SceneBatch {
                     view_formats: &[],
                     texture_binding_view_dimension: None,
                 });
-                let cam_binds = (0..6)
-                    .map(|_| {
-                        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                            label: Some("repame_view3d_probe_camera"),
-                            size: size_of::<CameraUniform>() as u64,
-                            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                            mapped_at_creation: false,
-                        });
-                        let bind = camera_bind_group(
+                let mut cam_binds = Vec::with_capacity(6);
+                let mut cluster_binds = Vec::with_capacity(6);
+                for _ in 0..6 {
+                    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("repame_view3d_probe_camera"),
+                        size: size_of::<CameraUniform>() as u64,
+                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    let bind = camera_bind_group(
+                        device,
+                        "repame_view3d_probe_cam_bg",
+                        &cam_layout,
+                        &buffer,
+                        skin.as_ref(),
+                        morph.as_ref(),
+                        cluster_buffers.as_ref(),
+                    );
+                    let cluster_bind = cluster_compute.as_ref().map(|(layout, buffers)| {
+                        cluster_compute_bind(
                             device,
-                            "repame_view3d_probe_cam_bg",
-                            &cam_layout,
+                            layout,
+                            "repame_view3d_probe_cluster_bg",
                             &buffer,
-                            skin.as_ref(),
-                            morph.as_ref(),
-                            cluster_buffers.as_ref(),
-                        );
-                        (buffer, bind)
-                    })
-                    .collect();
+                            buffers,
+                        )
+                    });
+                    cam_binds.push((buffer, bind));
+                    cluster_binds.push(cluster_bind);
+                }
                 gpu.probes.push(ProbeState {
                     // An impossible range forces the first frame to capture.
                     settings: ProbeSettings {
@@ -5373,6 +5390,7 @@ impl SceneBatch {
                     depth,
                     edge,
                     cam_binds,
+                    cluster_binds,
                     capture: true,
                 });
             }
@@ -8897,9 +8915,65 @@ struct ClusterBuffers {
 
 struct ClusterGpu {
     buffers: ClusterBuffers,
+    layout: wgpu::BindGroupLayout,
     clear: wgpu::ComputePipeline,
     scatter: wgpu::ComputePipeline,
     bind: wgpu::BindGroup,
+}
+
+fn cluster_compute_bind(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    label: &'static str,
+    camera: &wgpu::Buffer,
+    buffers: &ClusterBuffers,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: buffers.lights.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: buffers.counts.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: buffers.indices.as_entire_binding(),
+            },
+        ],
+    })
+}
+
+fn encode_cluster_scatter(
+    encoder: &mut wgpu::CommandEncoder,
+    clear: &wgpu::ComputePipeline,
+    scatter: &wgpu::ComputePipeline,
+    bind: &wgpu::BindGroup,
+    lights: u32,
+) {
+    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        label: Some("repame_view3d_clusters"),
+        timestamp_writes: None,
+    });
+    pass.set_bind_group(0, bind, &[]);
+    pass.set_pipeline(clear);
+    pass.dispatch_workgroups(
+        super::cluster::CLUSTER_COUNT.div_ceil(super::cluster::WORKGROUP),
+        1,
+        1,
+    );
+    if lights > 0 {
+        pass.set_pipeline(scatter);
+        pass.dispatch_workgroups(lights.div_ceil(super::cluster::WORKGROUP), 1, 1);
+    }
 }
 
 impl ClusterGpu {
@@ -8975,30 +9049,16 @@ impl ClusterGpu {
                 mapped_at_creation: false,
             }),
         };
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("repame_view3d_cluster_bg"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: camera.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: buffers.lights.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: buffers.counts.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: buffers.indices.as_entire_binding(),
-                },
-            ],
-        });
+        let bind = cluster_compute_bind(
+            device,
+            &layout,
+            "repame_view3d_cluster_bg",
+            camera,
+            &buffers,
+        );
         Self {
             buffers,
+            layout,
             clear: make("clear"),
             scatter: make("scatter"),
             bind,
@@ -9487,10 +9547,8 @@ pub fn prepare_scene_with_id(
                     .iter()
                     .filter(|state| state.capture && state.settings.is_active())
                     .map(|state| {
-                        let (faces, dirs) = probe_face_matrices(
-                            state.settings.position,
-                            state.settings.range.max(1.0),
-                        );
+                        let range = state.settings.range.max(1.0);
+                        let (faces, dirs) = probe_face_matrices(state.settings.position, range);
                         ProbeCapture {
                             cube: state.cube.clone(),
                             depth: state.depth.clone(),
@@ -9504,6 +9562,9 @@ pub fn prepare_scene_with_id(
                                 .iter()
                                 .map(|(buffer, bind)| (buffer.clone(), bind.clone()))
                                 .collect(),
+                            cluster_binds: state.cluster_binds.clone(),
+                            near: 0.05,
+                            far: range,
                         }
                     })
                     .collect(),
@@ -9515,30 +9576,6 @@ pub fn prepare_scene_with_id(
         .get_mut::<SceneResources>()
         .and_then(|all| all.batches.get_mut(id))
         .and_then(|res| res.profiler.take());
-    if snap.camera_mat.cluster_params[2] > 0.5
-        && let (Some(clear), Some(scatter), Some(bind)) = (
-            snap.cluster_clear.as_ref(),
-            snap.cluster_scatter.as_ref(),
-            snap.cluster_bind.as_ref(),
-        )
-    {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("repame_view3d_clusters"),
-            timestamp_writes: None,
-        });
-        pass.set_bind_group(0, bind, &[]);
-        pass.set_pipeline(clear);
-        pass.dispatch_workgroups(
-            super::cluster::CLUSTER_COUNT.div_ceil(super::cluster::WORKGROUP),
-            1,
-            1,
-        );
-        let lights = snap.camera_mat.point_params[0].max(0.0).round() as u32;
-        if lights > 0 {
-            pass.set_pipeline(scatter);
-            pass.dispatch_workgroups(lights.div_ceil(super::cluster::WORKGROUP), 1, 1);
-        }
-    }
     if snap.shadows_on {
         queue.write_buffer(
             &snap.shadow_camera_buf,
@@ -9708,12 +9745,30 @@ pub fn prepare_scene_with_id(
                 camera.shadow_params[1] = 0.0;
                 camera.cascade_params[1] = 0.0;
                 camera.point_params[1] = 0.0;
-                // Probe faces shade with the legacy eight-light loop: the
-                // cluster lists are scattered for the main camera only.
-                camera.cluster_params[2] = 0.0;
-                camera.cluster_params[3] = 0.0;
+                let probe_clusters = snap.camera_mat.cluster_params[2] > 0.5
+                    && probe
+                        .cluster_binds
+                        .get(face)
+                        .and_then(|bind| bind.as_ref())
+                        .is_some();
+                if probe_clusters {
+                    camera.cluster_params = [probe.near, probe.far, 1.0, 0.0];
+                } else {
+                    camera.cluster_params[2] = 0.0;
+                    camera.cluster_params[3] = 0.0;
+                }
                 camera.probe_params = [[0.0; 4]; super::reflection::MAX_PROBES];
                 queue.write_buffer(face_camera, 0, bytemuck::cast_slice(&[camera]));
+                if probe_clusters
+                    && let (Some(clear), Some(scatter), Some(bind)) = (
+                        snap.cluster_clear.as_ref(),
+                        snap.cluster_scatter.as_ref(),
+                        probe.cluster_binds.get(face).and_then(|bind| bind.as_ref()),
+                    )
+                {
+                    let lights = camera.point_params[0].max(0.0).round() as u32;
+                    encode_cluster_scatter(encoder, clear, scatter, bind, lights);
+                }
                 let layer = probe.cube.create_view(&wgpu::TextureViewDescriptor {
                     label: Some("repame_view3d_probe_face"),
                     dimension: Some(wgpu::TextureViewDimension::D2),
@@ -9800,6 +9855,19 @@ pub fn prepare_scene_with_id(
                 }
             }
         }
+    }
+
+    // Probe faces overwrite the cluster lists with their own camera, so the
+    // main camera's scatter runs after captures and before the scene pass.
+    if snap.camera_mat.cluster_params[2] > 0.5
+        && let (Some(clear), Some(scatter), Some(bind)) = (
+            snap.cluster_clear.as_ref(),
+            snap.cluster_scatter.as_ref(),
+            snap.cluster_bind.as_ref(),
+        )
+    {
+        let lights = snap.camera_mat.point_params[0].max(0.0).round() as u32;
+        encode_cluster_scatter(encoder, clear, scatter, bind, lights);
     }
 
     // The particle simulation runs once per frame, before any pass that
@@ -10596,6 +10664,11 @@ struct ProbeCapture {
     dirs: [[f32; 3]; 6],
     /// Per-face capture cameras: buffer plus its bind group.
     cam_binds: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    /// Per-face cluster compute bind groups (when clusters are supported).
+    cluster_binds: Vec<Option<wgpu::BindGroup>>,
+    /// Probe cube clip planes for cluster z slices.
+    near: f32,
+    far: f32,
 }
 
 /// A frame's probe captures plus the capture-pass bindings.
@@ -11015,6 +11088,37 @@ mod tests {
                 &(scene_prefix(GpuSkinning::Supported, clusters) + &material),
             );
         }
+    }
+
+    #[test]
+    fn camera_uniform_layout_matches_every_wgsl_copy() {
+        fn fields(src: &str, header: &str) -> Vec<String> {
+            src.split(header)
+                .nth(1)
+                .expect("struct exists")
+                .split('}')
+                .next()
+                .expect("struct body")
+                .lines()
+                .filter_map(|line| {
+                    let line = line.trim();
+                    if line.is_empty() || line.starts_with("//") {
+                        return None;
+                    }
+                    let name = line.split(':').next()?.trim();
+                    (!name.is_empty()).then(|| name.to_string())
+                })
+                .collect()
+        }
+
+        let expected = fields(include_str!("render.rs"), "struct CameraUniform {");
+        assert!(expected.contains(&"render_params".to_string()));
+        assert_eq!(fields(SHADER_PREFIX, "struct Camera {"), expected);
+        assert_eq!(fields(&deferred_shader(false), "struct Camera {"), expected);
+        assert_eq!(
+            fields(&crate::cluster::scatter_wgsl(), "struct Camera {"),
+            expected
+        );
     }
 
     #[test]
@@ -13901,6 +14005,81 @@ mod tests {
         batch.upload_all(&device, &queue, &mut resources);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("test.particles.gpu"),
+        });
+        prepare_scene_with_id(
+            batch.id(),
+            &device,
+            &queue,
+            &mut encoder,
+            &screen,
+            &mut resources,
+            64,
+            64,
+            [0.0, 0.0, 0.0, 1.0],
+        );
+        queue.submit([encoder.finish()]);
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("device polled clean");
+    }
+
+    #[test]
+    fn probe_capture_binds_clustered_lights_on_a_device() {
+        use super::super::camera::OrbitCamera;
+        use super::super::reflection::ProbeSettings;
+        use super::super::shadow::PointLight;
+        let Some((device, queue)) = headless_device() else {
+            return;
+        };
+        let screen = headless_screen();
+        let mut resources = CallbackResources::default();
+        let cam = OrbitCamera {
+            target: glam::Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.9,
+            dist: 30.0,
+            fov_y_deg: 30.0,
+        };
+        let rig = LightRig {
+            points: (0..9)
+                .map(|i| PointLight {
+                    position: [i as f32 - 4.0, 6.0, 0.0],
+                    intensity: 40.0,
+                    range: 40.0,
+                    ..PointLight::default()
+                })
+                .collect(),
+            clustered: true,
+            ..LightRig::default()
+        };
+        let mut batch = SceneBatch::with_id("test.probe.clusters");
+        batch.set_camera(cam.view_proj(1.0));
+        batch.set_camera_pos(cam.eye().into());
+        batch.set_camera_forward(cam.forward().into());
+        batch.set_rig(
+            &rig,
+            cam.eye().into(),
+            cam.view_matrix(),
+            cam.view_proj(1.0).inverse(),
+        );
+        batch.set_probes(&[ProbeSettings {
+            position: [0.0, 2.0, 0.0],
+            range: 20.0,
+            resolution: 32,
+            interval: 1,
+            ..ProbeSettings::default()
+        }]);
+        let mut group = MeshGroup {
+            depth_test: true,
+            ..Default::default()
+        };
+        group.push_box(0.0, 0.0, 0.0, 4.0, 2.0, 4.0, [1.0, 1.0, 1.0], cam.eye());
+        batch.push_group(&group);
+        batch.finish();
+        batch.ensure_resources(&device, &screen, &mut resources);
+        batch.upload_all(&device, &queue, &mut resources);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test.probe.clusters"),
         });
         prepare_scene_with_id(
             batch.id(),

@@ -6605,9 +6605,12 @@ impl SceneBatch {
         } else {
             glam::Vec3::NEG_Z
         };
-        let mut right = forward.cross(glam::Vec3::Y);
-        if right.length_squared() < 1e-8 {
-            right = glam::Vec3::X;
+        let mut right = glam::Vec3::new(view_proj.x_axis.x, view_proj.y_axis.x, view_proj.z_axis.x);
+        if !right.is_finite() || right.length_squared() < 1e-8 {
+            right = forward.cross(glam::Vec3::Y);
+            if !right.is_finite() || right.length_squared() < 1e-8 {
+                right = glam::Vec3::X;
+            }
         }
         let right = right.normalize();
         let light_dir = glam::Vec3::from(self.camera.light_dir);

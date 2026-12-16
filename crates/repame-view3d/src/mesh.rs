@@ -364,6 +364,15 @@ impl MeshGroup {
                 shade(color, [0, 0, -1]),
             );
         }
+        if f(Vec3::NEG_Y, Vec3::new(cx, y0, cz)) {
+            self.push_quad(
+                [x0, y0, z0],
+                [x1, y0, z0],
+                [x1, y0, z1],
+                [x0, y0, z1],
+                shade(color, [0, -1, 0]),
+            );
+        }
     }
 }
 
@@ -401,6 +410,31 @@ mod tests_extra {
         // Top + one facing side: 2 quads = 4 tris.
         assert_eq!(g.tri_count(), 4, "got {} tris", g.tri_count());
         assert!(g.positions.iter().all(|p| p.iter().all(|v| v.is_finite())));
+        let mut below = MeshGroup {
+            depth_test: true,
+            ..Default::default()
+        };
+        below.push_box(
+            0.0,
+            0.0,
+            0.0,
+            2.0,
+            2.0,
+            2.0,
+            [1.0, 1.0, 1.0],
+            Vec3::new(0.0, -10.0, 0.0),
+        );
+        assert_eq!(below.tri_count(), 2, "bottom quad emitted");
+        let bottom = below
+            .positions
+            .chunks(3)
+            .find(|t| {
+                let normal = (Vec3::from(t[1]) - Vec3::from(t[0]))
+                    .cross(Vec3::from(t[2]) - Vec3::from(t[0]));
+                normal.y < -0.5
+            })
+            .expect("bottom face emitted when viewed from below");
+        assert!(bottom.iter().all(|p| p[1] == 0.0), "bottom at y0");
     }
 
     #[test]

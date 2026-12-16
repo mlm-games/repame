@@ -1168,6 +1168,10 @@ use super::probe_prefilter::ProbePrefilter;
 use super::reflection::ProbeSettings;
 use super::skin::{GpuSkinning, SkinnedDraw, strip_skin_palette};
 
+fn probe_cube_skips_tonemap(format: wgpu::TextureFormat) -> bool {
+    matches!(format, wgpu::TextureFormat::Rgba16Float)
+}
+
 fn align256(value: u64) -> u64 {
     value.div_ceil(256) * 256
 }
@@ -9250,6 +9254,9 @@ pub fn prepare_scene_with_id(
         ranges: Vec<DrawRange>,
         particles: Option<ParticleSnapshot>,
         probe_captures: Option<ProbeCaptureSet>,
+        /// Probe cubes store linear radiance when their float target is
+        /// used, independent of whether the main frame defers tonemapping.
+        probe_linear: bool,
         /// The frame's settled camera uniform, the base for each probe face.
         camera_mat: CameraUniform,
         /// Phase two will re-test this frame's phase-one rejects on the GPU:
@@ -9500,6 +9507,7 @@ pub fn prepare_scene_with_id(
                     })
                     .collect(),
             }),
+            probe_linear: probe_cube_skips_tonemap(res.key.0),
             camera_mat: res.camera_mat,
             occlusion_indirect: phase_two_ran,
             occlusion_candidates: res.occlusion_candidate_count,
@@ -9724,6 +9732,7 @@ pub fn prepare_scene_with_id(
                 camera.shadow_params[1] = 0.0;
                 camera.cascade_params[1] = 0.0;
                 camera.point_params[1] = 0.0;
+                camera.render_params[0] = snap.probe_linear as u8 as f32;
                 camera.render_params[1] = 1.0;
                 let probe_clusters = snap.camera_mat.cluster_params[2] > 0.5
                     && probe
@@ -11069,6 +11078,17 @@ mod tests {
             );
             assert!(material.contains("camera.render_params.y < 0.5"));
         }
+    }
+
+    #[test]
+    fn probe_cube_tonemap_follows_its_target_format() {
+        assert!(probe_cube_skips_tonemap(wgpu::TextureFormat::Rgba16Float));
+        assert!(!probe_cube_skips_tonemap(
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        ));
+        assert!(!probe_cube_skips_tonemap(
+            wgpu::TextureFormat::Bgra8UnormSrgb
+        ));
     }
 
     #[test]

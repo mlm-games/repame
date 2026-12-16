@@ -335,7 +335,11 @@ impl Frame3d {
         let inv = self.view_proj(aspect).inverse();
         let near = inv.project_point3(Vec3::new(ndc.x, ndc.y, 0.0));
         let far = inv.project_point3(Vec3::new(ndc.x, ndc.y, 1.0));
-        (near, (far - near).normalize())
+        let dir = far - near;
+        if near.is_finite() && dir.is_finite() && dir.length_squared() > 1e-12 {
+            return (near, dir.normalize());
+        }
+        self.camera_pose()
     }
 
     fn pointer_ground_point(&self, viewport_px: [f32; 2], px: [f32; 2]) -> Option<Vec2> {
@@ -512,11 +516,11 @@ pub const CLICK_SLOP_PX: f32 = 12.0;
 /// the plane (and the mesh is not closer). Function of the snapshot only,
 /// shared by the pointer-up handler and tests.
 fn ground_plane_point(origin: Vec3, dir: Vec3) -> Option<Vec2> {
-    if dir.y > -1e-6 {
+    if !origin.is_finite() || !dir.is_finite() || dir.y > -1e-6 {
         return None;
     }
     let t = -origin.y / dir.y;
-    if t < 0.0 {
+    if t < 0.0 || !t.is_finite() {
         return None;
     }
     Some(Vec2::new(origin.x + dir.x * t, origin.z + dir.z * t))
@@ -603,12 +607,16 @@ fn resolve_move(
             let mesh: Option<MeshHit> = pick_ray(eye, dir, groups);
             let ground = frame.pointer_ground_point(viewport_px, px);
             let pick = match (mesh, ground) {
-                (Some(hit), _) => View3dEvent::HoverMesh {
-                    pick_id: Some(hit.pick_id),
-                    x: hit.point[0],
-                    z: hit.point[2],
-                },
-                (None, Some(gp)) => View3dEvent::HoverMesh {
+                (Some(hit), _)
+                    if ground.is_none_or(|g| hit.distance < ground_dist(eye, dir, g)) =>
+                {
+                    View3dEvent::HoverMesh {
+                        pick_id: Some(hit.pick_id),
+                        x: hit.point[0],
+                        z: hit.point[2],
+                    }
+                }
+                (_, Some(gp)) => View3dEvent::HoverMesh {
                     pick_id: None,
                     x: gp.x,
                     z: gp.y,
@@ -1494,6 +1502,22 @@ mod tests {
             base.shadow_center(base.cam.eye(), base.cam.forward()),
             base.cam.target.into()
         );
+
+        let broken = Frame3d {
+            cam: orbit(),
+            view_matrix: Some(Mat4::ZERO),
+            ..Frame3d::default()
+        };
+        let (ray_eye, ray_dir) = broken.pointer_ray([800.0, 600.0], [400.0, 300.0]);
+        assert!(ray_eye.is_finite() && ray_dir.is_finite());
+        let (pose_eye, pose_forward) = broken.camera_pose();
+        assert!((ray_eye - pose_eye).length() < 1e-4);
+        assert!((ray_dir - pose_forward).length() < 1e-4);
+        assert!(
+            broken
+                .pointer_ground_point([800.0, 600.0], [400.0, 300.0])
+                .is_none()
+        );
     }
 
     /// Pickable slab under the camera (top face at y = 2, wide enough that
@@ -1616,6 +1640,25 @@ mod tests {
         };
         assert!((x - expected.x).abs() < 1e-4);
         assert!((z - expected.y).abs() < 1e-4);
+    }
+
+    #[test]
+    fn hover_matches_click_when_ground_is_in_front_of_mesh() {
+        let frame = pick_frame(orbit());
+        let mut below = slab();
+        for p in &mut below.positions {
+            p[1] -= 10.0;
+        }
+        let click = resolve_click(&frame, [800.0, 600.0], [400.0, 300.0], &[below.clone()]);
+        assert!(
+            matches!(click, Some(View3dEvent::GroundClick { .. })),
+            "ground masks a mesh below it: {click:?}"
+        );
+        let evs = resolve_move(None, &frame, [800.0, 600.0], [400.0, 300.0], &[below]);
+        assert!(
+            matches!(evs[1], View3dEvent::HoverMesh { pick_id: None, .. }),
+            "hover agrees with click ordering: {evs:?}"
+        );
     }
 
     #[test]

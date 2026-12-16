@@ -1506,16 +1506,18 @@ mod tests {
             }),
             ..Default::default()
         };
-        let chain = post
-            .plan([4, 4], RenderTargetFormat::Rgba8UnormSrgb)
-            .expect("plans")
-            .expect("active");
-        for pass in &chain.passes {
-            if let Some(src) = &pass.source {
-                assert!(
-                    chain.passes.iter().any(|p| &p.target.name == src),
-                    "source {src} exists for tiny scene"
-                );
+        for (w, h) in [(4, 4), (1, 1)] {
+            let chain = post
+                .plan([w, h], RenderTargetFormat::Rgba8UnormSrgb)
+                .expect("plans")
+                .expect("active");
+            for pass in &chain.passes {
+                if let Some(src) = &pass.source {
+                    assert!(
+                        chain.passes.iter().any(|p| &p.target.name == src),
+                        "source {src} exists for {w}x{h} scene"
+                    );
+                }
             }
         }
     }

@@ -297,7 +297,7 @@ fn import_primitive(
                 tint[0] *= vc[0];
                 tint[1] *= vc[1];
                 tint[2] *= vc[2];
-                group.alpha *= vc[3];
+                group.alphas.push(vc[3].clamp(0.0, 1.0));
             }
         } else {
             log::warn!(
@@ -552,12 +552,19 @@ mod tests {
         assert_eq!(g.colors[0], [1.0, 1.0, 1.0], "white stays");
         assert_eq!(g.colors[1], [1.0, 0.0, 0.0], "red multiplies");
         assert_eq!(g.colors[2], [0.0, 1.0, 0.0], "green multiplies");
-        let expect = 128.0f32 / 255.0;
-        assert!(
-            (g.alpha - expect).abs() < 1e-3,
-            "alpha scaled by the 50% vert: {}",
-            g.alpha
+        assert_eq!(
+            g.alphas.len(),
+            4,
+            "vertex alpha rides per vertex: {:?}",
+            g.alphas
         );
+        assert!(g.alphas[..3].iter().all(|a| *a == 1.0));
+        assert!(
+            (g.alphas[3] - 128.0 / 255.0).abs() < 1e-3,
+            "the 50% vert keeps its own alpha: {}",
+            g.alphas[3]
+        );
+        assert_eq!(g.alpha, 1.0, "material alpha is not compounded by vertices");
         assert!(g.normals.is_empty());
     }
 

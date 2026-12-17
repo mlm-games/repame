@@ -60,8 +60,13 @@ pub struct GpuProfiler {
     capacity: u32,
     next: u32,
     stats_next: u32,
-    last_used: u32,
-    last_stats: u32,
+    /// Pass counts of the buffer the last resolve copied into.
+    pending_used: u32,
+    pending_stats: u32,
+    /// Pass counts of the buffer currently being mapped, captured when the
+    /// map was scheduled: a later resolve must not relabel it.
+    mapping_used: u32,
+    mapping_stats: u32,
     resolve: Buffer,
     readback: [Buffer; 2],
     pending_index: usize,
@@ -123,8 +128,10 @@ impl GpuProfiler {
             capacity,
             next: 0,
             stats_next: 0,
-            last_used: 0,
-            last_stats: 0,
+            pending_used: 0,
+            pending_stats: 0,
+            mapping_used: 0,
+            mapping_stats: 0,
             resolve,
             readback,
             pending_index: 0,
@@ -208,8 +215,6 @@ impl GpuProfiler {
         }
         let target = 1 - self.pending_index;
         if self.mapping && self.mapping_index == target {
-            self.last_used = used;
-            self.last_stats = stats_used;
             self.next = 0;
             self.stats_next = 0;
             return;
@@ -222,8 +227,8 @@ impl GpuProfiler {
             self.resolve.size(),
         );
         self.pending_index = target;
-        self.last_used = used;
-        self.last_stats = stats_used;
+        self.pending_used = used;
+        self.pending_stats = stats_used;
         self.next = 0;
         self.stats_next = 0;
     }
@@ -261,6 +266,8 @@ impl GpuProfiler {
                 status.store(if result.is_ok() { 1 } else { 2 }, Ordering::Release);
             });
         self.mapping_index = self.pending_index;
+        self.mapping_used = self.pending_used;
+        self.mapping_stats = self.pending_stats;
         self.mapping = true;
         let _ = device.poll(wgpu::PollType::Poll);
         None
@@ -270,7 +277,7 @@ impl GpuProfiler {
         let words: &[u64] = bytemuck::cast_slice(view);
         let period = queue.get_timestamp_period() as f64;
         let pass_nanos = if self.support.timestamps {
-            (0..self.last_used as usize)
+            (0..self.mapping_used as usize)
                 .filter_map(|pass| {
                     let start = words.get(pass * 2).copied()?;
                     let end = words.get(pass * 2 + 1).copied()?;
@@ -287,7 +294,7 @@ impl GpuProfiler {
             ..Default::default()
         };
         if self.support.statistics {
-            let slots: Vec<u64> = (0..self.last_stats as usize)
+            let slots: Vec<u64> = (0..self.mapping_stats as usize)
                 .flat_map(|pass| {
                     (0..self.stats_slots as usize).map(move |slot| {
                         words

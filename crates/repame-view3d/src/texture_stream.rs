@@ -663,7 +663,34 @@ impl TextureResidency {
         match self.textures.get(&page) {
             Some(existing) if existing.chain == chain => Ok(()),
             _ => {
-                self.textures.insert(page, Resident::new(chain));
+                // Levels already queued for the old chain would write texels
+                // of the wrong chain into the new one, and a late arrival of
+                // the old chain must stay stale: bump the generation epoch,
+                // carry it per requested level, and drop the queued uploads.
+                self.generations += 1;
+                let epoch = self.generations;
+                let carried: BTreeMap<u32, LevelState> = self
+                    .textures
+                    .get(&page)
+                    .map(|old| {
+                        old.requested
+                            .keys()
+                            .map(|level| {
+                                (
+                                    *level,
+                                    LevelState {
+                                        newest: epoch,
+                                        pending: None,
+                                    },
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.uploads.retain(|upload| upload.page != page);
+                let mut resident = Resident::new(chain);
+                resident.requested = carried;
+                self.textures.insert(page, resident);
                 Ok(())
             }
         }
@@ -671,6 +698,7 @@ impl TextureResidency {
 
     /// Forget a page (unloaded texture).
     pub fn remove(&mut self, page: u32) -> bool {
+        self.uploads.retain(|upload| upload.page != page);
         self.textures.remove(&page).is_some()
     }
 
@@ -1254,7 +1282,11 @@ where
                 break;
             };
             let payload = (self.loader)(page, level);
-            if let Ok(mut done) = self.done.lock() {
+            {
+                let mut done = self
+                    .done
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 done.push_back(MipArrival {
                     page,
                     level,
@@ -1420,7 +1452,8 @@ fn mip_worker_loop<L>(
             continue;
         };
         let payload = loader(page, level);
-        if let Ok(mut done) = done.lock() {
+        {
+            let mut done = done.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             done.push_back(MipArrival {
                 page,
                 level,
@@ -1579,6 +1612,39 @@ mod tests {
         assert_eq!(residency.resolve_level(4), None);
         assert!(residency.store(arrival(&single, 0, 1)));
         assert_eq!(residency.resolve_level(4), Some(0));
+    }
+
+    #[test]
+    fn redeclaring_a_chain_drops_old_uploads_and_arrivals() {
+        let mut residency = TextureResidency::new(u64::MAX, tuning());
+        let old = chain(0, 8);
+        residency.declare(old.clone()).expect("declare");
+        residency.touch(0, 8.0, 0);
+        let plan = residency.plan(0);
+        let pending = plan
+            .requests
+            .iter()
+            .find(|request| request.level == 1)
+            .expect("level 1 requested");
+        let pending_generation = pending.generation;
+        assert!(residency.store(arrival(&old, 0, 77)));
+        assert_eq!(residency.stats().queued_uploads, 1);
+        let new = TextureChain::from_dimensions(0, [(8, 8), (4, 4)]).expect("chain");
+        residency.declare(new).expect("redeclare");
+        assert_eq!(
+            residency.stats().queued_uploads,
+            0,
+            "uploads of the old chain drop"
+        );
+        assert!(!residency.is_resident(0, 0), "residency resets");
+        assert!(
+            !residency.store(arrival(&old, 1, pending_generation)),
+            "an arrival of the old chain is stale"
+        );
+        assert!(residency.store(arrival(&chain(0, 8), 0, 78)));
+        assert_eq!(residency.stats().queued_uploads, 1);
+        assert!(residency.remove(0));
+        assert_eq!(residency.stats().queued_uploads, 0, "remove drops uploads");
     }
 
     #[test]

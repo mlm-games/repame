@@ -227,7 +227,8 @@ pub fn import_slice_textured(bytes: &[u8], layer_size: u32) -> Result<TexturedIm
     let images = decode_document_images(&gltf.document, &buffers);
     let mut uploads = Vec::new();
     let mut pages = std::collections::HashMap::new();
-    for (page, image) in images.iter().enumerate() {
+    let mut next_page = 0u32;
+    for image in images.iter() {
         let TextureImage::Decoded {
             image,
             width,
@@ -238,8 +239,13 @@ pub fn import_slice_textured(bytes: &[u8], layer_size: u32) -> Result<TexturedIm
             continue;
         };
         let (placed_w, placed_h, pixels) = fit_to_layer(*width, *height, rgba, layer_size);
+        // Pages are dense over the uploads: an external or undecodable image
+        // earlier in the document list leaves no hole a caller could mistake
+        // for a layer it has.
+        let page = next_page;
+        next_page += 1;
         uploads.push(super::render::SceneUpload {
-            page: page as u32,
+            page,
             x: 0,
             y: 0,
             w: placed_w,
@@ -249,7 +255,7 @@ pub fn import_slice_textured(bytes: &[u8], layer_size: u32) -> Result<TexturedIm
         pages.insert(
             *image,
             PlacedPage {
-                page: page as u32,
+                page,
                 placed_w,
                 placed_h,
             },
@@ -672,6 +678,57 @@ mod tests {
         assert_eq!(g.base_image, Some(0));
         assert!(g.uvs.is_empty(), "uvs stripped: {:?}", g.uvs);
         assert!(g.colors.iter().all(|c| *c == [1.0, 1.0, 1.0]));
+    }
+
+    #[test]
+    fn external_images_do_not_leave_page_gaps() {
+        // One external image ahead of an embedded one: the embedded image
+        // must still land on page 0, the only layer a caller sizing the
+        // batch by the upload count provides.
+        let png = red_green_png();
+        let mut bin: Vec<u8> = Vec::new();
+        for p in [
+            [-1f32, 0.0, -1.0],
+            [-1.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 0.0, -1.0],
+        ] {
+            bin.extend_from_slice(bytemuck::cast_slice(&p));
+        }
+        for uv in [[0f32, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]] {
+            bin.extend_from_slice(bytemuck::cast_slice(&uv));
+        }
+        for i in [0u16, 1, 2, 0, 2, 3] {
+            bin.extend_from_slice(bytemuck::cast_slice(&[i]));
+        }
+        let png_at = bin.len();
+        bin.extend_from_slice(&png);
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"TEXCOORD_0":1}},"indices":2,"material":0}}]}}],"materials":[{{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}}}}}}],"textures":[{{"source":1}}],"images":[{{"uri":"tex/out.png"}},{{"bufferView":3,"mimeType":"image/png"}}],"buffers":[{{"byteLength":{}}}],"bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":48}},{{"buffer":0,"byteOffset":48,"byteLength":32}},{{"buffer":0,"byteOffset":80,"byteLength":12}},{{"buffer":0,"byteOffset":{png_at},"byteLength":{}}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[-1.0,0.0,-1.0],"max":[1.0,0.0,1.0]}},{{"bufferView":1,"componentType":5126,"count":4,"type":"VEC2"}},{{"bufferView":2,"componentType":5123,"count":6,"type":"SCALAR"}}]}}"#,
+            bin.len(),
+            png.len()
+        );
+        let json_bytes = json.as_bytes();
+        let json_pad = (4 - json_bytes.len() % 4) % 4;
+        let bin_pad = (4 - bin.len() % 4) % 4;
+        let total = 12 + 8 + json_bytes.len() + json_pad + 8 + bin.len() + bin_pad;
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(&0x46546C67u32.to_le_bytes());
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&((json_bytes.len() + json_pad) as u32).to_le_bytes());
+        glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        glb.extend_from_slice(json_bytes);
+        glb.extend_from_slice(&vec![0x20u8; json_pad]);
+        glb.extend_from_slice(&((bin.len() + bin_pad) as u32).to_le_bytes());
+        glb.extend_from_slice(&0x004E4942u32.to_le_bytes());
+        glb.extend_from_slice(&bin);
+        glb.extend_from_slice(&vec![0u8; bin_pad]);
+        let imported = import_slice_textured(&glb, 4).expect("parses");
+        assert_eq!(imported.uploads.len(), 1);
+        assert_eq!(imported.uploads[0].page, 0, "the embedded image is dense");
+        assert_eq!(imported.pages[&1].page, 0);
+        assert_eq!(imported.meshes[0].groups[0].texture_page, 0);
     }
 
     #[test]

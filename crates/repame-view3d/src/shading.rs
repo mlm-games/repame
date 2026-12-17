@@ -222,7 +222,7 @@ pub fn material_fragment(model: &ShadingModel) -> Result<String, ShadingError> {
     body.push_str("        outColor = vec4<f32>(outColor.rgb + in.emissive, outColor.a);\n");
     body.push_str("    }\n");
     body.push_str("    if (camera.render_params.y < 0.5) {\n");
-    body.push_str("        let view = in.view_depth;\n");
+    body.push_str("        let view = length(in.world_pos - camera.cam_pos);\n");
     body.push_str("        let range = clamp((view - material.fog_range.x) / max(material.fog_range.y - material.fog_range.x, 1e-6), 0.0, 1.0);\n");
     body.push_str("        let curve = u32(material.fog_curve + 0.5);\n");
     body.push_str("        var fog_t = range;\n");
@@ -331,6 +331,10 @@ mod tests {
         assert!(fragment.contains("camera.fog.yzw"), "{fragment}");
         assert!(fragment.contains("material.fog_curve"), "{fragment}");
         assert!(fragment.contains("curve == 7u"), "{fragment}");
+        assert!(
+            fragment.contains("length(in.world_pos - camera.cam_pos)"),
+            "material fog matches the CPU reference distance: {fragment}"
+        );
         assert!(
             fragment.contains("repame_tonemap(rgb, camera.fog_range.z, camera.fog_range.w)"),
             "camera fog must feed the tonemap input: {fragment}"

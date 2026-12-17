@@ -4299,6 +4299,7 @@ impl SceneBatch {
                     count as f32,
                     desc.clamped_normal_bias(),
                 ];
+                self.camera.shadow_params = [1.0, 0.0, desc.clamped_bias(), 0.0];
                 let t = desc.texel();
                 self.camera.shadow_texel = [t, t, 0.0, 0.0];
                 self.cascade_desc = Some(desc);
@@ -11284,6 +11285,34 @@ mod tests {
             batch.legacy_caster_slot, None,
             "the dimmest light misses the legacy eight, so no legacy cube sample"
         );
+    }
+
+    #[test]
+    fn cascade_rig_displaces_legacy_shadow_and_applies_bias() {
+        use super::super::camera::OrbitCamera;
+        use super::super::shadow::{CascadeDesc, ShadowDesc};
+        let cam = OrbitCamera::default();
+        let mut batch = SceneBatch::with_id("test.cascade_uniform");
+        batch.set_shadow(Some(ShadowDesc::default()), [0.0; 3], cam.dist);
+        assert!(batch.shadows_enabled());
+        let desc = CascadeDesc {
+            count: 1,
+            bias: 0.02,
+            ..CascadeDesc::default()
+        };
+        batch.set_rig(
+            &LightRig {
+                cascades: Some(desc),
+                ..LightRig::default()
+            },
+            cam.eye().into(),
+            cam.view_matrix(),
+            cam.view_proj(1.0).inverse(),
+        );
+        assert!(!batch.shadows_enabled(), "legacy map is switched off");
+        assert_eq!(batch.cascades_enabled(), 1);
+        assert_eq!(batch.camera.shadow_params[2], desc.clamped_bias());
+        assert_eq!(batch.camera.shadow_texel[0], desc.texel());
     }
 
     #[test]

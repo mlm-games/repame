@@ -873,14 +873,17 @@ mod tests {
             6.0,
         ];
         let pixels = DepthPyramid::build(4, 4, 2, &depths).expect("valid");
-        let tiles = [3.0f32, 0.5, 0.4, 9.0];
+        // Every tile but the last holds an uncovered or unusable pixel, so
+        // only the fully covered one vouches for a depth.
+        let tiles = [0.0f32, 0.0, 0.0, 9.0];
         let grid = DepthPyramid::from_tile_grid(bytemuck::cast_slice(&tiles), 4, 4, 2)
             .expect("a full grid");
         assert_eq!(grid, pixels);
-        assert_eq!(pixels.tile_depth(0, 0, 0), Some(3.0));
-        assert_eq!(pixels.tile_depth(0, 1, 0), Some(0.5));
-        assert_eq!(pixels.tile_depth(0, 0, 1), Some(0.4));
+        assert_eq!(pixels.tile_depth(0, 0, 0), Some(0.0));
+        assert_eq!(pixels.tile_depth(0, 1, 0), Some(0.0));
+        assert_eq!(pixels.tile_depth(0, 0, 1), Some(0.0));
         assert_eq!(pixels.tile_depth(0, 1, 1), Some(9.0));
+        assert_eq!(pixels.tile_depth(1, 0, 0), Some(0.0));
         // The packed chain is every level in `coarsened_dims` order, level 0
         // first, which is what the viewport's readback holds.
         let mut packed = Vec::new();

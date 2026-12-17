@@ -233,14 +233,11 @@ fn tint_of(
         .unwrap_or([1.0, 1.0, 1.0])
 }
 
-fn is_submerged<F, G>(cell: [i32; 3], block: &Cell, input: &ChunkMeshInput<F, G>) -> bool {
+fn is_submerged(block: &Cell, water_level: Option<f32>, world_y: i32) -> bool {
     if block.waterlogged {
         return true;
     }
-    if let Some(wl) = input.water_level {
-        return cell[1] < wl;
-    }
-    false
+    water_level.is_some_and(|wl| (world_y as f32) < wl)
 }
 
 fn chunk_origin(cpos: [i32; 3]) -> [i32; 3] {
@@ -262,6 +259,28 @@ pub fn build_chunk_mesh<S, F, G>(
     cpos: [i32; 3],
     input: &ChunkMeshInput<F, G>,
     output: &mut ChunkMeshOutput,
+) where
+    S: VoxelSource,
+    F: Fn(u32) -> FaceKind,
+    G: Fn(u32) -> bool,
+{
+    build_chunk_mesh_at_level(
+        grid,
+        cpos,
+        input,
+        output,
+        input.water_level.map(|level| level as f32),
+    );
+}
+
+/// [`build_chunk_mesh`] with the water plane in cell units of its own grid, so
+/// the coarse LOD build can compare coarse cell rows against a scaled plane.
+fn build_chunk_mesh_at_level<S, F, G>(
+    grid: &S,
+    cpos: [i32; 3],
+    input: &ChunkMeshInput<F, G>,
+    output: &mut ChunkMeshOutput,
+    water_level: Option<f32>,
 ) where
     S: VoxelSource,
     F: Fn(u32) -> FaceKind,
@@ -289,7 +308,7 @@ pub fn build_chunk_mesh<S, F, G>(
                 }
                 if block.shape == VoxelShape::Full
                     && block.rot == 0
-                    && !is_submerged(cell, &block, input)
+                    && !is_submerged(&block, water_level, cell[1])
                 {
                     full_cells.entry(block.kind).or_default().push(cell);
                 } else {
@@ -323,7 +342,7 @@ pub fn build_chunk_mesh<S, F, G>(
 
     for (cell, block) in &fallback {
         let mut tint = tint_of(input, block.kind);
-        if is_submerged(*cell, block, input) {
+        if is_submerged(block, water_level, cell[1]) {
             tint = input.submerged_tint;
         }
         let mesh = output
@@ -355,7 +374,8 @@ pub fn build_chunk_mesh<S, F, G>(
                         Some(nb) => {
                             (input.classify)(nb.kind) == FaceKind::Fluid
                                 || ((input.is_solid)(nb.kind)
-                                    && (input.classify)(nb.kind) == FaceKind::Opaque)
+                                    && (input.classify)(nb.kind) == FaceKind::Opaque
+                                    && neighbor_occludes(&nb, [-dir[0], -dir[1], -dir[2]], true))
                         }
                     };
                     if covered {
@@ -819,7 +839,11 @@ pub fn build_chunk_mesh_lod<S, F, G>(
         build_chunk_mesh(grid, cpos, input, output);
         return;
     }
-    let origin = chunk_origin(cpos);
+    let origin = [
+        cpos[0] * CHUNK_SIZE * stride,
+        cpos[1] * CHUNK_SIZE * stride,
+        cpos[2] * CHUNK_SIZE * stride,
+    ];
     let coarse = CoarseVoxels {
         source: grid,
         stride,
@@ -827,7 +851,12 @@ pub fn build_chunk_mesh_lod<S, F, G>(
         classify: &input.classify,
     };
     let mut coarse_out = ChunkMeshOutput::default();
-    build_chunk_mesh(&coarse, [0, 0, 0], input, &mut coarse_out);
+    // The water plane is in world blocks; coarse rows are `stride` blocks tall
+    // and start at the chunk origin, so convert it into coarse cell units.
+    let water_level = input
+        .water_level
+        .map(|level| (level - origin[1]) as f32 / stride as f32);
+    build_chunk_mesh_at_level(&coarse, [0, 0, 0], input, &mut coarse_out, water_level);
     for group in coarse_out.opaque.values_mut() {
         scale_group(group, stride, origin);
     }
@@ -1042,6 +1071,71 @@ mod tests {
         let mut out = ChunkMeshOutput::default();
         build_chunk_mesh(&grid, [0, 0, 0], &input(), &mut out);
         assert_eq!(out.water.tri_count() / 2, 5, "top face culled");
+    }
+
+    /// A top-half slab above the water leaves the shared face open: the slab
+    /// covers only its upper half, so the water face stays (the opaque pass
+    /// already tests shapes this way).
+    #[test]
+    fn water_face_stays_against_a_partial_neighbor() {
+        let grid = grid_of(&[
+            ([0, 0, 0], Cell::full(WATER)),
+            (
+                [0, 1, 0],
+                Cell {
+                    shape: VoxelShape::TopHalf,
+                    ..Cell::full(STONE)
+                },
+            ),
+        ]);
+        let mut out = ChunkMeshOutput::default();
+        build_chunk_mesh(&grid, [0, 0, 0], &input(), &mut out);
+        assert_eq!(
+            out.water.tri_count() / 2,
+            6,
+            "a top-half slab does not cover the face"
+        );
+    }
+
+    /// A level-`stride` chunk is `CHUNK_SIZE * stride` wide, so its origin
+    /// scales with the stride: neighbouring coarse chunks must not overlap.
+    #[test]
+    fn lod_chunk_origin_scales_with_stride() {
+        let grid = grid_of(&[([16, 0, 0], Cell::full(GRASS))]);
+        let mut owner = ChunkMeshOutput::default();
+        build_chunk_mesh_lod(&grid, [0, 0, 0], 2, &input(), &mut owner);
+        assert!(!owner.is_empty(), "coarse chunk 0 covers [0, 32)");
+        let mut neighbour = ChunkMeshOutput::default();
+        build_chunk_mesh_lod(&grid, [1, 0, 0], 2, &input(), &mut neighbour);
+        assert!(neighbour.is_empty(), "coarse chunk 1 covers [32, 64)");
+        let grid = grid_of(&[([32, 0, 0], Cell::full(GRASS))]);
+        let mut second = ChunkMeshOutput::default();
+        build_chunk_mesh_lod(&grid, [1, 0, 0], 2, &input(), &mut second);
+        assert!(!second.is_empty(), "block 32 belongs to coarse chunk 1");
+    }
+
+    /// The water plane is a world height; a coarse build compares it against
+    /// coarse rows, so it must be converted into that grid.
+    #[test]
+    fn lod_maps_the_water_plane_into_coarse_cells() {
+        let mut inp = input();
+        inp.kind_tint.insert(STONE, [1.0, 0.0, 0.0]);
+        inp.submerged_tint = [0.0, 0.0, 1.0];
+        inp.water_level = Some(3);
+        let grid = grid_of(&[([0, 8, 0], Cell::full(STONE))]);
+        let mut above = ChunkMeshOutput::default();
+        build_chunk_mesh_lod(&grid, [0, 0, 0], 4, &inp, &mut above);
+        assert!(
+            above.opaque[&STONE].colors.iter().all(|c| c[2] == 0.0),
+            "world y 8 is above the water plane"
+        );
+        let grid = grid_of(&[([0, 0, 0], Cell::full(STONE))]);
+        let mut below = ChunkMeshOutput::default();
+        build_chunk_mesh_lod(&grid, [0, 0, 0], 4, &inp, &mut below);
+        assert!(
+            below.opaque[&STONE].colors.iter().any(|c| c[2] > 0.0),
+            "world y 0 is below the water plane"
+        );
     }
 
     #[test]

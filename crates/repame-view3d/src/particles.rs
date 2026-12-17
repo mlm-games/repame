@@ -591,13 +591,11 @@ impl ParticleSystem {
             finite(a.strength, "attractor.strength")?;
             finite(a.radius, "attractor.radius")?;
         }
-        if let Some(sub) = self.sub {
-            if matches!(sub.mode, SubEmitterMode::Off) {
-                return Ok(());
-            }
-            if !sub.inherit_velocity.is_finite() || !sub.rate.is_finite() {
-                return Err(ParticleError::NonFinite("sub"));
-            }
+        if let Some(sub) = self.sub
+            && !matches!(sub.mode, SubEmitterMode::Off)
+            && (!sub.inherit_velocity.is_finite() || !sub.rate.is_finite())
+        {
+            return Err(ParticleError::NonFinite("sub"));
         }
         finite(self.display.size_scale, "display.size_scale")?;
         finite(self.display.alpha, "display.alpha")?;
@@ -2440,6 +2438,13 @@ mod tests {
             system.validate(),
             Err(ParticleError::TooManyAttractors(_))
         ));
+        let mut sub_off = ParticleSystem::default();
+        sub_off.sub = Some(SubEmitter::default());
+        sub_off.display.size_scale = f32::NAN;
+        assert_eq!(
+            sub_off.validate(),
+            Err(ParticleError::NonFinite("display.size_scale"))
+        );
         assert_eq!(
             ParticleFrame::new(0.0).validate(),
             Err(ParticleError::InvalidDt)

@@ -782,40 +782,50 @@ pub fn Viewport3d(
         })
         .on_pointer_up(move |ev: repose_core::input::PointerEvent| {
             let p = ev.position;
-            if let Some(d) = drag_up.take()
-                && click_within_slop(d.start, [p.x, p.y])
+            let PointerEventKind::Up(button) = ev.event else {
+                return;
+            };
+            let Some(d) = drag_up.take() else {
+                return;
+            };
+            if button != d.button {
+                // Another button's release: leave the drag to its owner.
+                drag_up.set(Some(d));
+                return;
+            }
+            if d.button != PointerButton::Primary || !click_within_slop(d.start, [p.x, p.y]) {
+                return;
+            }
+            let g = click_geom.get();
+            if let Some(event) =
+                resolve_click(&click_input, g.viewport_px, [p.x, p.y], &click_input.groups)
             {
-                let g = click_geom.get();
-                if let Some(event) =
-                    resolve_click(&click_input, g.viewport_px, [p.x, p.y], &click_input.groups)
+                if !(click_input.gpu_pick
+                    && click_input.gpu_pick_authoritative
+                    && matches!(
+                        event,
+                        View3dEvent::MeshClick { .. } | View3dEvent::GroundClick { .. }
+                    ))
                 {
-                    if !(click_input.gpu_pick
-                        && click_input.gpu_pick_authoritative
-                        && matches!(
-                            event,
-                            View3dEvent::MeshClick { .. } | View3dEvent::GroundClick { .. }
-                        ))
-                    {
-                        on_up_click(event);
-                    }
+                    on_up_click(event);
                 }
-                if click_input.gpu_pick {
-                    let (eye, dir) = click_input.pointer_ray(g.viewport_px, [p.x, p.y]);
-                    click_pick.enqueue(crate::PickRequest {
-                        id: 0,
-                        kind: crate::PickKind::Click,
-                        origin: eye,
-                        dir,
-                        triangles: crate::PickTriangles::from_groups(&click_input.groups),
-                    });
-                    let ready: Vec<View3dEvent> = click_pick
-                        .results
-                        .lock()
-                        .map(|mut results| results.drain(..).collect())
-                        .unwrap_or_default();
-                    for event in ready {
-                        on_up_click(event);
-                    }
+            }
+            if click_input.gpu_pick {
+                let (eye, dir) = click_input.pointer_ray(g.viewport_px, [p.x, p.y]);
+                click_pick.enqueue(crate::PickRequest {
+                    id: 0,
+                    kind: crate::PickKind::Click,
+                    origin: eye,
+                    dir,
+                    triangles: crate::PickTriangles::from_groups(&click_input.groups),
+                });
+                let ready: Vec<View3dEvent> = click_pick
+                    .results
+                    .lock()
+                    .map(|mut results| results.drain(..).collect())
+                    .unwrap_or_default();
+                for event in ready {
+                    on_up_click(event);
                 }
             }
         })
@@ -926,6 +936,12 @@ struct PickBridge {
 impl PickBridge {
     fn enqueue(&self, mut request: crate::PickRequest) {
         if let Ok(mut requests) = self.requests.lock() {
+            // A hover only describes the latest cursor position: keeping older
+            // ones would deliver a stale highlight and hold whole triangle
+            // sets while the pointer moves.
+            if request.kind == crate::PickKind::Hover {
+                requests.retain(|queued| queued.kind != crate::PickKind::Hover);
+            }
             if requests.len() >= 16 {
                 requests.pop_front();
             }
@@ -1430,6 +1446,26 @@ mod tests {
             same.view_proj(16.0 / 9.0),
             "the camera's own view matrix must reproduce the default"
         );
+    }
+
+    #[test]
+    fn hover_picks_coalesce_while_clicks_queue() {
+        let bridge = PickBridge::default();
+        let request = |kind| crate::PickRequest {
+            id: 0,
+            kind,
+            origin: Vec3::ZERO,
+            dir: Vec3::NEG_Z,
+            triangles: crate::PickTriangles::default(),
+        };
+        bridge.enqueue(request(crate::PickKind::Click));
+        for _ in 0..20 {
+            bridge.enqueue(request(crate::PickKind::Hover));
+        }
+        let queued = bridge.requests.lock().expect("lock");
+        assert_eq!(queued.len(), 2, "one hover plus the click");
+        assert_eq!(queued[0].kind, crate::PickKind::Click);
+        assert_eq!(queued[1].kind, crate::PickKind::Hover);
     }
 
     #[test]

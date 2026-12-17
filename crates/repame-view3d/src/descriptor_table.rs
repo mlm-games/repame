@@ -67,16 +67,6 @@ impl DescriptorTable {
         if let Some((_, index)) = self.find(key) {
             return Ok(index);
         }
-        let index = if let Some(index) = self.free.pop() {
-            index
-        } else if self.next <= self.max_index {
-            let index = self.next;
-            self.next += 1;
-            index
-        } else {
-            return Err(DescriptorTableError::Full);
-        };
-
         let mut target = None;
         let mut first_tombstone = None;
         let start = Self::hash(key) & self.mask;
@@ -108,6 +98,15 @@ impl DescriptorTable {
                     .find(|at| self.slots[*at] == Slot::Empty)
                     .ok_or(DescriptorTableError::Full)?
             }
+        };
+        let index = if let Some(index) = self.free.pop() {
+            index
+        } else if self.next <= self.max_index {
+            let index = self.next;
+            self.next += 1;
+            index
+        } else {
+            return Err(DescriptorTableError::Full);
         };
         if self.slots[at] == Slot::Tombstone {
             self.tombstones -= 1;
@@ -160,12 +159,12 @@ impl DescriptorTable {
     }
 
     fn find(&self, key: u64) -> Option<(usize, u32)> {
-        Self::find_in(&self.slots, self.mask, key, self.probe_limit)
+        Self::find_in(&self.slots, self.mask, key)
     }
 
-    fn find_in(slots: &[Slot], mask: usize, key: u64, limit: usize) -> Option<(usize, u32)> {
+    fn find_in(slots: &[Slot], mask: usize, key: u64) -> Option<(usize, u32)> {
         let start = Self::hash(key) & mask;
-        for step in 0..limit {
+        for step in 0..slots.len() {
             let at = (start + step) & mask;
             match slots[at] {
                 Slot::Empty => return None,
@@ -221,6 +220,29 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_found_past_the_probe_limit() {
+        let mut table = DescriptorTable::with_probe_limit(8, 2).unwrap();
+        let mask = table.mask;
+        let mut colliding = Vec::new();
+        let mut key = 0u64;
+        while colliding.len() < 3 {
+            if DescriptorTable::hash(key) & mask == 0 {
+                colliding.push(key);
+            }
+            key += 1;
+        }
+        let first = table.insert(colliding[0]).unwrap();
+        let second = table.insert(colliding[1]).unwrap();
+        let third = table.insert(colliding[2]).unwrap();
+        assert_ne!(first, second);
+        assert_ne!(second, third);
+        for (key, index) in colliding.iter().zip([first, second, third]) {
+            assert_eq!(table.get(*key), Some(index));
+            assert_eq!(table.insert(*key).unwrap(), index);
+        }
+    }
 
     #[test]
     fn fnv_vectors_and_stable_indices_hold() {

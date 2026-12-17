@@ -5244,7 +5244,7 @@ impl SceneBatch {
                     cam_binds.push((buffer, bind));
                     cluster_binds.push(cluster_bind);
                 }
-                gpu.probes.push(ProbeState {
+                let fresh = ProbeState {
                     // An impossible range forces the first frame to capture.
                     settings: ProbeSettings {
                         range: -1.0,
@@ -5258,7 +5258,12 @@ impl SceneBatch {
                     cam_binds,
                     cluster_binds,
                     capture: true,
-                });
+                };
+                if let Some(existing) = gpu.probes.get_mut(slot) {
+                    *existing = fresh;
+                } else {
+                    gpu.probes.push(fresh);
+                }
             }
             let state = &mut gpu.probes[slot];
             let changed = state.settings != *probe;
@@ -5981,6 +5986,9 @@ impl SceneBatch {
         queue: &wgpu::Queue,
         res: &mut SceneEntry,
     ) {
+        if let Some(state) = res.fullscreen.as_mut() {
+            state.binds.clear();
+        }
         for spec in &self.passes {
             if spec.kind == super::pass::PassKind::Fullscreen
                 && let Some(source) = spec.source.as_deref()
@@ -6200,6 +6208,7 @@ impl SceneBatch {
         let Some(state) = res.deferred.as_mut() else {
             return;
         };
+        state.binds.clear();
         let camera = res.camera.clone();
         let cache = res.pipeline_cache.clone();
         let cluster_buffers = res.clusters.as_ref().map(|c| c.buffers.clone());
@@ -6366,6 +6375,9 @@ impl SceneBatch {
     /// scales samples the source linearly, a copy that does not samples it
     /// nearest.
     fn warm_copy_binds(&self, device: &wgpu::Device, queue: &wgpu::Queue, res: &mut SceneEntry) {
+        if let Some(state) = res.copy.as_mut() {
+            state.binds.clear();
+        }
         for spec in &self.passes {
             if spec.kind != super::pass::PassKind::Copy {
                 continue;
@@ -7031,7 +7043,10 @@ impl SceneBatch {
         let scene_passes: Vec<u32> = self
             .passes
             .iter()
-            .filter(|spec| spec.target.semantics == super::pass::TargetSemantics::SceneColor)
+            .filter(|spec| {
+                spec.kind == super::pass::PassKind::Render
+                    && spec.target.semantics == super::pass::TargetSemantics::SceneColor
+            })
             .map(|spec| spec.index)
             .collect();
         self.occlusion_phase_two = phase_two;
@@ -10002,7 +10017,7 @@ pub fn prepare_scene_with_id(
     let mut phase_two_done = false;
     // Draws the re-tested rejects into a pass that loaded the scene color and
     // depth; the test zeroed the still-occluded ones' index counts.
-    let draw_phase_two = |pass: &mut wgpu::RenderPass<'_>, snap: &Snapshot| {
+    let draw_phase_two = |pass: &mut wgpu::RenderPass<'_>, snap: &Snapshot, pass_index: u32| {
         pass.set_bind_group(0, &snap.cam_bind, &[]);
         pass.set_bind_group(1, &snap.tex_bind, &[]);
         pass.set_bind_group(2, &snap.shadow_bind, &[]);
@@ -10013,7 +10028,11 @@ pub fn prepare_scene_with_id(
             wgpu::IndexFormat::Uint32,
         );
         let mut bound_material: Option<u32> = None;
-        for r in snap.ranges.iter().filter(|r| r.hz_culled.is_some()) {
+        for r in snap
+            .ranges
+            .iter()
+            .filter(|r| r.pass == pass_index && r.hz_culled.is_some())
+        {
             let program = snap
                 .material_pipelines
                 .get(r.material.saturating_sub(1) as usize)
@@ -10125,10 +10144,10 @@ pub fn prepare_scene_with_id(
                     None => &snap.pipeline_flat[r.cull_mode.index()],
                 },
             });
-            if r.hz_culled.is_some() && snap.occlusion_args.is_some() {
+            if r.hz_culled.is_some() && snap.occlusion_indirect {
                 // A phase-one reject: stays culled unless the phase-two
-                // pass draws it after the depth pass. Without the args
-                // buffer the device runs no phase two, so it draws here.
+                // pass draws it after the depth pass. Without phase two
+                // the reject draws here.
                 continue;
             }
             pass.draw_indexed(r.index_start..r.index_end, 0, 0..1);
@@ -10190,14 +10209,36 @@ pub fn prepare_scene_with_id(
                     occlusion_indirect = false;
                 }
                 if occlusion_indirect {
-                    let scene = snap.passes.iter().find(|entry| {
+                    if snap
+                        .ranges
+                        .iter()
+                        .any(|r| r.pass == 0 && r.hz_culled.is_some())
+                        && let Some(mut pass) = DepthComposite::get(resources)
+                            .begin_scene_ops_timed(
+                                id,
+                                encoder,
+                                ScenePassOps {
+                                    clear: None,
+                                    load_depth: true,
+                                    store_depth: false,
+                                },
+                                profiler.as_mut().and_then(|p| p.timestamp_writes()),
+                            )
+                    {
+                        draw_phase_two(&mut pass, &snap, 0);
+                    }
+                    for scene in snap.passes.iter().filter(|entry| {
                         entry.spec.kind == super::pass::PassKind::Render
                             && entry.spec.target.semantics
                                 == super::pass::TargetSemantics::SceneColor
-                    });
-                    // Chained frames draw over the declared scene pass's
-                    // target, a frame without one over the composite scene.
-                    if let Some(scene) = scene {
+                    }) {
+                        if !snap
+                            .ranges
+                            .iter()
+                            .any(|r| r.pass == scene.spec.index && r.hz_culled.is_some())
+                        {
+                            continue;
+                        }
                         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                             label: Some("repame_view3d_phase_two"),
                             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -10231,20 +10272,7 @@ pub fn prepare_scene_with_id(
                             0.0,
                             1.0,
                         );
-                        draw_phase_two(&mut pass, &snap);
-                    } else if let Some(mut pass) = DepthComposite::get(resources)
-                        .begin_scene_ops_timed(
-                            id,
-                            encoder,
-                            ScenePassOps {
-                                clear: None,
-                                load_depth: true,
-                                store_depth: false,
-                            },
-                            profiler.as_mut().and_then(|p| p.timestamp_writes()),
-                        )
-                    {
-                        draw_phase_two(&mut pass, &snap);
+                        draw_phase_two(&mut pass, &snap, scene.spec.index);
                     }
                 }
             }
@@ -10368,7 +10396,7 @@ pub fn prepare_scene_with_id(
                 1.0,
             );
             for r in snap.ranges.iter().filter(|r| r.pass == pass_index) {
-                if r.hz_culled.is_some() && snap.occlusion_args.is_some() {
+                if r.hz_culled.is_some() && snap.occlusion_indirect {
                     continue;
                 }
                 let program = snap
@@ -10607,10 +10635,10 @@ pub fn prepare_scene_with_id(
             1.0,
         );
         for r in snap.ranges.iter().filter(|r| r.pass == pass_index) {
-            if r.hz_culled.is_some() && snap.occlusion_args.is_some() {
+            if r.hz_culled.is_some() && snap.occlusion_indirect {
                 // A phase-one reject: stays culled, or the phase-two pass
-                // draws it after the depth pass. Without the args buffer
-                // the device runs no phase two, so it draws here.
+                // draws it after the depth pass. Without phase two the
+                // reject draws here.
                 continue;
             }
             let program = snap

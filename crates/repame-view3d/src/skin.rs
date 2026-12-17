@@ -406,7 +406,7 @@ impl MorphTrack {
             let base = k * self.target_count;
             &self.weights[base..base + self.target_count]
         };
-        match (self.weights.len() >= (i + 1) * self.target_count, j == i) {
+        match (self.weights.len() >= (j + 1) * self.target_count, j == i) {
             (true, _) => at(i)
                 .iter()
                 .zip(at(j).iter())
@@ -2202,6 +2202,14 @@ mod tests {
         assert_eq!(track.sample(-1.0), vec![0.0, 0.0]);
         assert_eq!(track.sample(0.5), vec![0.5, 0.25]);
         assert_eq!(track.sample(9.0), vec![1.0, 0.5]);
+        // A short weights list never slices past its end, even when the
+        // second key is the one that is missing.
+        let short = MorphTrack {
+            times: vec![0.0, 1.0],
+            weights: vec![0.0, 0.0],
+            target_count: 2,
+        };
+        assert_eq!(short.sample(0.5), vec![0.0, 0.0]);
     }
 
     #[test]

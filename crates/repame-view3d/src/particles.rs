@@ -1198,7 +1198,7 @@ pub(crate) struct GpuEmitter {
     /// this carries RGB and `color_curve_a` the alpha.
     pub color_curve: [[f32; 4]; MAX_CURVE_KEYS],
     /// Color curve alpha per key.
-    pub color_curve_a: [f32; 4],
+    pub color_curve_a: [f32; MAX_CURVE_KEYS],
     /// `(attractor.xyz, radius)`.
     pub attractor_pos: [[f32; 4]; MAX_ATTRACTORS],
     /// `(strength, 0, 0, 0)`.
@@ -1287,13 +1287,11 @@ pub(crate) fn pack_emitter(
         *slot = [*t, *v, 0.0, 0.0];
     }
     let mut color_curve = [[0.0f32; 4]; MAX_CURVE_KEYS];
-    let mut color_curve_a = [0.0f32; 4];
+    let mut color_curve_a = [0.0f32; MAX_CURVE_KEYS];
     let packed_color = system.color_curve.packed();
     for (i, (t, c)) in packed_color.iter().enumerate() {
         color_curve[i] = [*t, c[0], c[1], c[2]];
-        if i < color_curve_a.len() {
-            color_curve_a[i] = c[3];
-        }
+        color_curve_a[i] = c[3];
     }
     let mut attractor_pos = [[0.0f32; 4]; MAX_ATTRACTORS];
     let mut attractor_str = [[0.0f32; 4]; MAX_ATTRACTORS];
@@ -1431,7 +1429,7 @@ struct Emitter {
     extra: vec4<f32>,
     size_curve: array<vec4<f32>, 8>,
     color_curve: array<vec4<f32>, 8>,
-    color_curve_a: vec4<f32>,
+    color_curve_a: array<f32, 8>,
     attractor_pos: array<vec4<f32>, 8>,
     attractor_str: array<vec4<f32>, 8>,
 };
@@ -1969,7 +1967,7 @@ struct Emitter {
     extra: vec4<f32>,
     size_curve: array<vec4<f32>, 8>,
     color_curve: array<vec4<f32>, 8>,
-    color_curve_a: vec4<f32>,
+    color_curve_a: array<f32, 8>,
     attractor_pos: array<vec4<f32>, 8>,
     attractor_str: array<vec4<f32>, 8>,
 };
@@ -2281,6 +2279,27 @@ mod tests {
         let straight = sample_cone(0.0, 0.5, 0.25);
         assert!(straight[0].abs() < 1e-5 && straight[2].abs() < 1e-5);
         assert!((straight[1] - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn color_curve_packs_all_eight_alphas() {
+        let keys: Vec<(f32, [f32; 4])> = (0..MAX_CURVE_KEYS)
+            .map(|i| {
+                (
+                    i as f32 / (MAX_CURVE_KEYS - 1) as f32,
+                    [1.0, 0.0, 0.0, (i as f32 + 1.0) / MAX_CURVE_KEYS as f32],
+                )
+            })
+            .collect();
+        let mut system = ParticleSystem::default();
+        system.color_curve = ParticleGradient::new(keys).expect("valid gradient");
+        let packed = pack_emitter(&system, 0, 0, 0, 1.0 / 60.0, 16);
+        for (i, alpha) in packed.color_curve_a.iter().enumerate() {
+            assert!(
+                (*alpha - (i as f32 + 1.0) / MAX_CURVE_KEYS as f32).abs() < 1e-6,
+                "alpha {i}: {alpha}"
+            );
+        }
     }
 
     #[test]

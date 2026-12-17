@@ -667,26 +667,29 @@ impl TextureResidency {
                 // of the wrong chain into the new one, and a late arrival of
                 // the old chain must stay stale: bump the generation epoch,
                 // carry it per requested level, and drop the queued uploads.
-                self.generations += 1;
-                let epoch = self.generations;
-                let carried: BTreeMap<u32, LevelState> = self
+                let old_levels: Vec<u32> = self
                     .textures
                     .get(&page)
-                    .map(|old| {
-                        old.requested
-                            .keys()
-                            .map(|level| {
-                                (
-                                    *level,
-                                    LevelState {
-                                        newest: epoch,
-                                        pending: None,
-                                    },
-                                )
-                            })
-                            .collect()
-                    })
+                    .map(|old| old.requested.keys().copied().collect())
                     .unwrap_or_default();
+                let carried: BTreeMap<u32, LevelState> = if old_levels.is_empty() {
+                    BTreeMap::new()
+                } else {
+                    self.generations += 1;
+                    let epoch = self.generations;
+                    old_levels
+                        .into_iter()
+                        .map(|level| {
+                            (
+                                level,
+                                LevelState {
+                                    newest: epoch,
+                                    pending: None,
+                                },
+                            )
+                        })
+                        .collect()
+                };
                 self.uploads.retain(|upload| upload.page != page);
                 let mut resident = Resident::new(chain);
                 resident.requested = carried;

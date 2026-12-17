@@ -1136,8 +1136,10 @@ pub fn import_skinned(bytes: &[u8]) -> Result<Vec<SkinnedMesh>, gltf::Error> {
                         tint[0] *= vc[0];
                         tint[1] *= vc[1];
                         tint[2] *= vc[2];
-                        alpha *= vc[3];
                     }
+                    // One alpha for the whole draw: the most transparent
+                    // vertex wins instead of compounding every vertex.
+                    alpha *= rgba.iter().map(|vc| vc[3]).fold(1.0, f32::min);
                 } else {
                     log::warn!(
                         "gltf skin: COLOR_0 len {} != {} verts, skipping",

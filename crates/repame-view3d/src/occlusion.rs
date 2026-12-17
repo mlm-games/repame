@@ -376,15 +376,24 @@ impl DepthPyramid {
         let cols = width.div_ceil(tile);
         let rows = height.div_ceil(tile);
         let mut level0 = vec![0.0f32; (cols * rows) as usize];
+        let mut holes = vec![false; (cols * rows) as usize];
         for row in 0..height {
             for col in 0..width {
                 let depth = depths[(row * width + col) as usize];
-                if !depth.is_finite() {
+                let index = ((row / tile) * cols + (col / tile)) as usize;
+                if !depth.is_finite() || depth <= 0.0 {
+                    // Nothing was drawn here: the tile must never vouch for
+                    // this pixel, or a group behind its neighbour would be
+                    // culled although it shows through the hole.
+                    holes[index] = true;
                     continue;
                 }
-                let index = (row / tile) * cols + (col / tile);
-                let slot = &mut level0[index as usize];
-                *slot = slot.max(depth);
+                level0[index] = level0[index].max(depth);
+            }
+        }
+        for (slot, hole) in level0.iter_mut().zip(holes) {
+            if hole {
+                *slot = 0.0;
             }
         }
         Some(Self::coarsen(width, height, tile, cols, rows, level0))
@@ -485,16 +494,24 @@ impl DepthPyramid {
             for y in 0..rows {
                 for x in 0..cols {
                     let mut far = 0.0f32;
+                    let mut complete = true;
                     for dy in 0..2u32 {
                         for dx in 0..2u32 {
                             let sx = x * 2 + dx;
                             let sy = y * 2 + dy;
                             if sx < prev_cols && sy < prev_rows {
-                                far = far.max(prev[(sy * prev_cols + sx) as usize]);
+                                let depth = prev[(sy * prev_cols + sx) as usize];
+                                if depth <= 0.0 {
+                                    complete = false;
+                                } else {
+                                    far = far.max(depth);
+                                }
                             }
                         }
                     }
-                    next[(y * cols + x) as usize] = far;
+                    // A child with a hole (or no coverage) keeps the parent
+                    // open: it cannot vouch for the whole covered region.
+                    next[(y * cols + x) as usize] = if complete { far } else { 0.0 };
                 }
             }
             levels.push(next);
@@ -670,6 +687,31 @@ mod tests {
         assert!(decode_f16(0x7E00).is_nan());
         // Smallest positive subnormal is 2^-24.
         assert_eq!(decode_f16(0x0001), 2f32.powi(-24));
+    }
+
+    #[test]
+    fn partial_tiles_never_occlude() {
+        // 4x4 image, 2x2 tiles: one fragment in the top-left tile, the rest
+        // uncovered. The tile must not vouch for its uncovered pixels.
+        let mut depths = vec![0.0f32; 16];
+        depths[0] = 5.0;
+        let pyramid = DepthPyramid::build(4, 4, 2, &depths).expect("valid");
+        assert_eq!(pyramid.tile_depth(0, 0, 0), Some(0.0));
+        assert!(!pyramid.occluded([-1.0; 2], [1.0; 2], 10.0, 0.0));
+        // Fully covered tiles still reduce, and a coarser tile with one
+        // uncovered child stays open.
+        let mut depths = vec![5.0f32; 16];
+        let pyramid = DepthPyramid::build(4, 4, 2, &depths).expect("valid");
+        assert_eq!(pyramid.tile_depth(0, 0, 0), Some(5.0));
+        assert!(pyramid.occluded([-1.0; 2], [1.0; 2], 10.0, 0.0));
+        depths[15] = 0.0;
+        let pyramid = DepthPyramid::build(4, 4, 2, &depths).expect("valid");
+        assert_eq!(pyramid.tile_depth(0, 1, 1), Some(0.0));
+        assert_eq!(
+            pyramid.tile_depth(1, 0, 0),
+            Some(0.0),
+            "a hole propagates upward"
+        );
     }
 
     /// The pyramid keeps the farthest depth per tile, pads uncovered tiles

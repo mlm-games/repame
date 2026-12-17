@@ -1924,6 +1924,7 @@ fn tile_reduce(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x0 = (index % level.dst_cols) * level.tile;
     let y0 = (index / level.dst_cols) * level.tile;
     var far = 0.0;
+    var hole = false;
     for (var dy = 0u; dy < level.tile; dy = dy + 1u) {
         let y = y0 + dy;
         if (y >= level.height) {
@@ -1935,16 +1936,17 @@ fn tile_reduce(@builtin(global_invocation_id) gid: vec3<u32>) {
                 break;
             }
             let depth = textureLoad(depth_tex, vec2<i32>(i32(x), i32(y)), 0).r;
-            // Skip non-finite and non-positive depths, the same rule the
-            // per-pixel CPU build applies: the upper bound is `f32::MAX`,
-            // so only finite values pass (NaN already fails `>`), without
-            // `isNan`/`isInf`, which naga's WGSL front end does not take.
-            if (depth > far && depth <= 3.402823466e38) {
-                far = depth;
+            // A block with any uncovered pixel (the pass's transparent clear)
+            // or an unusable depth must never vouch for the whole block: a
+            // group behind its neighbour could still show through the hole.
+            if (!(depth > 0.0) || depth > 3.402823466e38) {
+                hole = true;
+            } else {
+                far = max(far, depth);
             }
         }
     }
-    tiles[level.dst_offset + index] = far;
+    tiles[level.dst_offset + index] = select(far, 0.0, hole);
 }
 
 @compute @workgroup_size(64)
@@ -1956,6 +1958,7 @@ fn coarsen(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cx = index % level.dst_cols;
     let cy = index / level.dst_cols;
     var far = 0.0;
+    var hole = false;
     for (var dy = 0u; dy < 2u; dy = dy + 1u) {
         let sy = cy * 2u + dy;
         if (sy >= level.src_rows) {
@@ -1967,12 +1970,14 @@ fn coarsen(@builtin(global_invocation_id) gid: vec3<u32>) {
                 break;
             }
             let depth = tiles[level.src_offset + sy * level.src_cols + sx];
-            if (depth > far) {
-                far = depth;
+            if (!(depth > 0.0)) {
+                hole = true;
+            } else {
+                far = max(far, depth);
             }
         }
     }
-    tiles[level.dst_offset + index] = far;
+    tiles[level.dst_offset + index] = select(far, 0.0, hole);
 }
 "#;
 

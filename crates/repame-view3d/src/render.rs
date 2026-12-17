@@ -9316,19 +9316,24 @@ pub fn prepare_scene_with_id(
         cluster_scatter: Option<wgpu::ComputePipeline>,
         cluster_bind: Option<wgpu::BindGroup>,
     }
-    // A frame with neither geometry nor particles still has to clear the
-    // scene target: `ensure` leaves a matching target untouched, and `paint`
-    // blits whatever is in it, so skipping the clear re-presents the last
-    // frame.
+    // A frame with neither geometry nor particles nor passes nor captures
+    // still has to clear the scene target: `ensure` leaves a matching target
+    // untouched, and `paint` blits whatever is in it, so skipping the clear
+    // re-presents the last frame.
     let flat = resources
         .get_mut::<SceneResources>()
         .and_then(|all| all.batches.get_mut(id))
         .is_some_and(|res| {
-            res.last_ranges.is_empty()
-                && res
-                    .particles
-                    .as_ref()
-                    .is_none_or(|gpu| !gpu.systems.iter().any(|state| state.is_some()))
+            let no_particles = res
+                .particles
+                .as_ref()
+                .is_none_or(|gpu| !gpu.systems.iter().any(|state| state.is_some()));
+            let no_capture = res.probes.as_ref().is_none_or(|gpu| {
+                !gpu.probes
+                    .iter()
+                    .any(|state| state.capture && state.settings.is_active())
+            });
+            res.last_ranges.is_empty() && no_particles && res.pass_specs.is_empty() && no_capture
         });
     if flat {
         let mut profiler = resources
@@ -9357,14 +9362,6 @@ pub fn prepare_scene_with_id(
             return;
         };
         queue.write_buffer(&res.camera, 0, bytemuck::cast_slice(&[res.camera_mat]));
-        if res.last_ranges.is_empty()
-            && res
-                .particles
-                .as_ref()
-                .is_none_or(|gpu| !gpu.systems.iter().any(|state| state.is_some()))
-        {
-            return;
-        }
         let mat = res.camera_mat;
         // Phase two re-tests this frame's rejects against a chain built from
         // the depth pass; it needs that pass's target in this frame's plan and

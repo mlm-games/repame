@@ -925,7 +925,7 @@ fn dof(uv: vec2<f32>) -> vec3<f32> {
 }
 
 fn motion_blur(uv: vec2<f32>) -> vec3<f32> {
-    let n = i32(post.params2.z + 0.5);
+    let n = i32(post.params.z + 0.5);
     let vel = aux(uv).gb * post.params.x * post.texel.zw;
     let len = length(vel);
     let max_len = post.params.y * 2.0;
@@ -1341,6 +1341,7 @@ mod tests {
         assert!(POST_WGSL.contains("repame_tonemap("));
         assert!(POST_WGSL.contains("mode < 8.5"));
         assert!(POST_WGSL.contains("let max_len = post.params.y * 2.0;"));
+        assert!(POST_WGSL.contains("let n = i32(post.params.z + 0.5);"));
         parses("DEPTH_VELOCITY_WGSL", DEPTH_VELOCITY_WGSL);
         parses(
             "depth_velocity_shader(supported)",
